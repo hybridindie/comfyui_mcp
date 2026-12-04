@@ -110,13 +110,16 @@ class ApprovalStore:
         the pending approval that expires soonest is evicted (marked expired)
         so memory stays bounded.
         """
+        # Validate the TTL before touching the store: an invalid call must not
+        # purge or evict existing approvals.
+        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
+        if ttl <= 0:
+            raise ValueError("ttl_seconds must be positive")
+
         self.expire()
         if len(self._approvals) >= self._max_pending:
             self._evict_oldest()
 
-        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
-        if ttl <= 0:
-            raise ValueError("ttl_seconds must be positive")
         now = self._clock()
         approval = Approval(
             approval_id=uuid.uuid4().hex,

@@ -19,6 +19,12 @@ _logger = logging.getLogger(__name__)
 _RECORD_VERSION = 1
 _TAIL_CHUNK_SIZE = 64 * 1024
 
+# Upper bound on how far back _read_last_record may scan looking for the tail
+# record. A log whose only tail is corrupt or absent beyond this window is
+# treated like an empty log so appending stays O(1) instead of walking an
+# arbitrarily large malformed file.
+_MAX_TAIL_SCAN_BYTES = 1024 * 1024
+
 # Bounded read helper defaults. read_records is the supported path for other
 # tools (e.g. the policy decision listing), so it must never load an unbounded
 # audit log into memory.
@@ -134,16 +140,28 @@ def _read_last_record(path: Path) -> dict[str, Any] | None:
 
     Reads backwards in chunks so appending stays cheap on a large log. A
     malformed trailing line is skipped so the logger can continue from the last
-    good record; the verifier still reports the malformed line.
+    good record; the verifier still reports the malformed line. The backward
+    scan is capped at ``_MAX_TAIL_SCAN_BYTES``: if no parseable record is found
+    within that window the log is treated like an empty one.
+
+    A missing file returns ``None`` (a fresh log). A real read error is raised
+    as ``OSError`` so the caller can fail closed instead of silently restarting
+    a chain it could not inspect.
     """
     try:
         with path.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
             position = fh.tell()
             buffer = b""
-            while position > 0:
-                step = min(_TAIL_CHUNK_SIZE, position)
+            scanned = 0
+            while position > 0 and scanned < _MAX_TAIL_SCAN_BYTES:
+                step = min(
+                    _TAIL_CHUNK_SIZE,
+                    position,
+                    _MAX_TAIL_SCAN_BYTES - scanned,
+                )
                 position -= step
+                scanned += step
                 fh.seek(position)
                 buffer = fh.read(step) + buffer
                 lines = buffer.split(b"\n")
@@ -162,8 +180,6 @@ def _read_last_record(path: Path) -> dict[str, Any] | None:
                         return data
     except FileNotFoundError:
         return None
-    except OSError as e:
-        _logger.warning("AUDIT LOG: cannot read previous record: %s", e)
     return None
 
 
@@ -204,9 +220,18 @@ def read_records(
     audit_path = Path(path)
 
     try:
-        with audit_path.open(encoding="utf-8") as fh:
+        with audit_path.open("rb") as fh:
             for line_number, raw in enumerate(fh, start=1):
-                line = raw.strip()
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    _logger.warning(
+                        "AUDIT LOG: skipping undecodable line %d in %s",
+                        line_number,
+                        audit_path,
+                    )
+                    continue
+                line = text.strip()
                 if not line:
                     continue
                 try:
@@ -326,7 +351,19 @@ class AuditLogger:
                 return
             if not self._ensure_dir():
                 return
-            seq, prev_hash = _next_chain_state(_read_last_record(self._audit_file))
+            try:
+                last = _read_last_record(self._audit_file)
+            except OSError as e:
+                # The previous record could not be inspected. Appending here
+                # would start a new chain from scratch, silently orphaning the
+                # existing one, so fail closed and drop this record instead.
+                _logger.error(
+                    "AUDIT LOG FAILURE: cannot read previous record; "
+                    "refusing to append a fresh chain: %s",
+                    e,
+                )
+                return
+            seq, prev_hash = _next_chain_state(last)
             record.seq = seq
             record.prev_hash = prev_hash
             record.record_version = _RECORD_VERSION

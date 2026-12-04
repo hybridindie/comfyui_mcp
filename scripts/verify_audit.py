@@ -55,9 +55,15 @@ def verify_chain(path: str | Path) -> list[ChainProblem]:
     seen_chained = False
 
     try:
-        with Path(path).open(encoding="utf-8") as fh:
+        with Path(path).open("rb") as fh:
             for line_number, raw in enumerate(fh, start=1):
-                line = raw.strip()
+                try:
+                    line = raw.decode("utf-8").strip()
+                except UnicodeDecodeError as e:
+                    # Invalid UTF-8 means the file itself is unreadable, not
+                    # that the hash chain is broken: report it as a read
+                    # failure (exit 2) rather than a chain problem (exit 1).
+                    raise OSError(f"invalid UTF-8 at line {line_number}") from e
                 if not line:
                     continue
                 try:
