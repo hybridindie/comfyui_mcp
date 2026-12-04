@@ -176,6 +176,11 @@ PAID_NODE_CLASSES: list[str] = [
 
 _PAID_NODE_CLASS_SET = frozenset(PAID_NODE_CLASSES)
 
+# Request-scoped state key under which PolicyMiddleware publishes the active
+# profile name. The generation path reads it to evaluate against the profile
+# bound to the selected target.
+POLICY_PROFILE_STATE_KEY = "policy_profile"
+
 
 class PolicyProfile(BaseModel):
     """A named policy that can be bound to an execution target."""
@@ -234,6 +239,26 @@ class PolicyEngine:
             raise ValueError(
                 f"default_profile {default_profile!r} is not in profiles: {sorted(self._profiles)}"
             )
+
+    def profile_for(self, name: str | None) -> PolicyProfile:
+        """Resolve a profile name, falling back to the configured default.
+
+        Unknown names (for example a target that points at a profile this
+        server does not configure) fall back to ``default_profile`` so a
+        partial config keeps the pre-targets behaviour. Only a missing default
+        raises.
+        """
+        if name:
+            profile = self._profiles.get(name)
+            if profile is not None:
+                return profile
+        profile = self._profiles.get(self._default_profile)
+        if profile is None:
+            raise ValueError(
+                f"profile {name!r} is not configured and default_profile "
+                f"{self._default_profile!r} is not configured"
+            )
+        return profile
 
     def evaluate(
         self,

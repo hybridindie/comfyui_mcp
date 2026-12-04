@@ -1,10 +1,16 @@
 """Session-scoped target routing.
 
 The router sits between the tools and the :class:`TargetClientPool`. Every
-request carries a session id (set by :class:`TargetRoutingMiddleware` into a
-:class:`contextvars.ContextVar`), and the router resolves that session's
-selected target — falling back to the registry default when the session has
-not made a selection.
+request carries a *transport-stable* session key (set by
+:class:`TargetRoutingMiddleware` into a :class:`contextvars.ContextVar`), and
+the router resolves that session's selected target — falling back to the
+registry default when the session has not made a selection.
+
+FastMCP's ``Context.session_id`` is **not** stable across requests (it changes
+per request on the HTTP transports), so the key is derived from the transport
+instead: the ``mcp-session-id`` header for HTTP, a single constant for stdio
+(one client per process), and a default key when no context exists. See
+:func:`derive_session_key`.
 
 Tools are written against a :class:`ComfyUIClient` and never change:
 ``TargetRouter.__getattr__`` forwards attribute access to the client for the
@@ -23,10 +29,53 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from fastmcp.server.dependencies import get_http_headers
+
 from comfyui_mcp.client import ComfyUIClient, TargetClientPool
 from comfyui_mcp.targets import TargetConfig, TargetRegistry
 
 _BOUND_SESSION: ContextVar[str | None] = ContextVar("comfyui_target_session", default=None)
+
+# Keys for transports that carry no per-session identifier. stdio serves a
+# single client per process, so every request shares one selection; a call
+# with no FastMCP context at all gets its own default bucket.
+STDIO_SESSION_KEY = "stdio"
+DEFAULT_SESSION_KEY = "default"
+
+# The Streamable HTTP transport identifies a session with this header, not with
+# ``Context.session_id`` (which FastMCP regenerates per request).
+_MCP_SESSION_HEADER = "mcp-session-id"
+
+
+def _http_session_id() -> str | None:
+    """The ``mcp-session-id`` header for the current request, if any."""
+    try:
+        headers = get_http_headers(include={_MCP_SESSION_HEADER})
+    except Exception:
+        # No live HTTP request (stdio, direct unit-test call, background task).
+        return None
+    value = headers.get(_MCP_SESSION_HEADER)
+    return value or None
+
+
+def derive_session_key(context: object | None = None) -> str:
+    """Return a transport-stable key for the calling session.
+
+    * HTTP — ``http:<mcp-session-id>`` from the request header.
+    * stdio — :data:`STDIO_SESSION_KEY` (one client per process).
+    * no context — :data:`DEFAULT_SESSION_KEY`.
+
+    Deliberately ignores ``Context.session_id``: it is request-scoped on the
+    HTTP transports, so keying a persistent selection map by it would lose the
+    selection between calls. ``context`` is only used to tell a live MCP
+    request (stdio) from no context at all.
+    """
+    http_session_id = _http_session_id()
+    if http_session_id:
+        return f"http:{http_session_id}"
+    if context is not None:
+        return STDIO_SESSION_KEY
+    return DEFAULT_SESSION_KEY
 
 
 class UnknownTargetError(ValueError):

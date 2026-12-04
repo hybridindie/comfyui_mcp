@@ -15,17 +15,12 @@ from fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from comfyui_mcp.target_router import TargetRouter, UnknownTargetError
+from comfyui_mcp.target_router import TargetRouter, UnknownTargetError, derive_session_key
 
 
-def _session_id(ctx: Context | None) -> str | None:
-    """The calling session's id, or ``None`` when there is no MCP session."""
-    if ctx is None:
-        return None
-    try:
-        return ctx.session_id
-    except Exception:
-        return None
+def _session_key(ctx: Context | None) -> str:
+    """The transport-stable key for the calling session (never ``None``)."""
+    return derive_session_key(ctx)
 
 
 def register_target_tools(mcp: FastMCP, router: TargetRouter) -> dict[str, Any]:
@@ -56,18 +51,10 @@ def register_target_tools(mcp: FastMCP, router: TargetRouter) -> dict[str, Any]:
         Args:
             name: Target name as configured on the server.
         """
-        session_id = _session_id(ctx)
-        if session_id is None:
-            return {
-                "ok": False,
-                "error": "no_session",
-                "message": "target selection requires an active MCP session",
-                "valid_targets": sorted(router.names()),
-                "selected": None,
-            }
+        session_key = _session_key(ctx)
 
         try:
-            target = router.select(session_id, name)
+            target = router.select(session_key, name)
         except UnknownTargetError as exc:
             return exc.as_dict()
 

@@ -26,9 +26,9 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 
 from comfyui_mcp.audit import AuditLogger, _redact_sensitive
-from comfyui_mcp.policy import PolicyDecision, PolicyEngine
+from comfyui_mcp.policy import POLICY_PROFILE_STATE_KEY, PolicyDecision, PolicyEngine
 from comfyui_mcp.security.rate_limit import RateLimiter, RateLimitError
-from comfyui_mcp.target_router import TargetRouter
+from comfyui_mcp.target_router import TargetRouter, derive_session_key
 
 # The default category for a tool not in tool_categories. "read" is the
 # least-privileged bucket — safer than defaulting to an uncategorized/unlimited path.
@@ -59,7 +59,7 @@ class PolicyMiddleware(Middleware):
     """
 
     ENGINE_STATE_KEY = "policy_engine"
-    PROFILE_STATE_KEY = "policy_profile"
+    PROFILE_STATE_KEY = POLICY_PROFILE_STATE_KEY
 
     def __init__(
         self,
@@ -67,10 +67,12 @@ class PolicyMiddleware(Middleware):
         audit: AuditLogger,
         policy_engine: PolicyEngine,
         default_profile: str = "default",
+        target_router: TargetRouter | None = None,
     ) -> None:
         self._audit = audit
         self._policy_engine = policy_engine
         self._default_profile = default_profile
+        self._target_router = target_router
 
     @property
     def policy_engine(self) -> PolicyEngine:
@@ -79,13 +81,25 @@ class PolicyMiddleware(Middleware):
 
     @property
     def active_profile(self) -> str:
-        """The profile bound to this server target."""
-        return self._default_profile
+        """The profile bound to the currently-selected target."""
+        return self._profile_for_current_target()
+
+    def _profile_for_current_target(self) -> str:
+        """The selected target's ``policy_profile``, or the server default."""
+        if self._target_router is None:
+            return self._default_profile
+        target_name = self._target_router.current_name(self._target_router.bound_session_id)
+        target = self._target_router.registry.get(target_name)
+        if target is None or not target.policy_profile:
+            return self._default_profile
+        return target.policy_profile
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
         # Publish the engine and active profile on the request-scoped context
         # so any tool can resolve them with ``ctx.get_state(...)``. The state
-        # lives for the duration of the request only.
+        # lives for the duration of the request only. TargetRoutingMiddleware
+        # runs before this one, so the bound session (and therefore the
+        # selected target's profile) is already known.
         fastmcp_context = context.fastmcp_context
         if fastmcp_context is not None:
             try:
@@ -102,7 +116,9 @@ class PolicyMiddleware(Middleware):
                     self.ENGINE_STATE_KEY, self._policy_engine, serializable=False
                 )
                 await fastmcp_context.set_state(
-                    self.PROFILE_STATE_KEY, self._default_profile, serializable=False
+                    self.PROFILE_STATE_KEY,
+                    self._profile_for_current_target(),
+                    serializable=False,
                 )
         return await call_next(context)
 
@@ -259,8 +275,9 @@ class SecurityMiddleware(Middleware):
 class TargetRoutingMiddleware(Middleware):
     """Bind the calling session to the target router for each request.
 
-    The router keys its selection map by session id, so this middleware reads
-    the FastMCP context's ``session_id`` and binds it in a ``ContextVar``
+    The router keys its selection map by a transport-stable session key, so
+    this middleware derives that key (the HTTP ``mcp-session-id`` header, the
+    stdio constant, or the no-context default) and binds it in a ``ContextVar``
     around the downstream handler. Context variables are task-local, which is
     what keeps concurrent sessions from observing each other's selection.
     """
@@ -269,29 +286,22 @@ class TargetRoutingMiddleware(Middleware):
         self._router = router
 
     @staticmethod
-    def _session_id(fastmcp_context: object | None) -> str | None:
-        if fastmcp_context is None:
-            return None
-        try:
-            return fastmcp_context.session_id  # type: ignore[attr-defined]
-        except Exception:
-            # No MCP session (e.g. a direct unit-test call) — fall back to
-            # the default target rather than failing the request.
-            return None
+    def _session_key(fastmcp_context: object | None) -> str:
+        return derive_session_key(fastmcp_context)
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        session_id = self._session_id(context.fastmcp_context)
-        with self._router.bind(session_id):
+        session_key = self._session_key(context.fastmcp_context)
+        with self._router.bind(session_key):
             return await call_next(context)
 
     async def on_read_resource(self, context: MiddlewareContext, call_next):
-        session_id = self._session_id(context.fastmcp_context)
-        with self._router.bind(session_id):
+        session_key = self._session_key(context.fastmcp_context)
+        with self._router.bind(session_key):
             return await call_next(context)
 
     async def on_get_prompt(self, context: MiddlewareContext, call_next):
-        session_id = self._session_id(context.fastmcp_context)
-        with self._router.bind(session_id):
+        session_key = self._session_key(context.fastmcp_context)
+        with self._router.bind(session_key):
             return await call_next(context)
 
 
@@ -337,6 +347,29 @@ def build_middleware_stack(
                 audit=audit,
                 policy_engine=policy_engine,
                 default_profile=default_profile,
+                target_router=target_router,
+            )
+        )
+
+    # The response cache is keyed only by tool/resource + arguments, not by the
+    # selected target. With more than one target configured, two sessions
+    # could read each other's cached ComfyUI data, so caching is disabled
+    # rather than leaking across targets.
+    cache_middleware: list[Middleware] = []
+    if target_router is None or len(target_router.names()) <= 1:
+        cache_middleware.append(
+            ResponseCachingMiddleware(
+                call_tool_settings=CallToolSettings(
+                    included_tools=[
+                        "comfyui_list_nodes",
+                        "comfyui_get_node_info",
+                        "comfyui_list_model_folders",
+                        "comfyui_list_extensions",
+                        "comfyui_get_server_features",
+                    ],
+                    ttl=30,
+                ),
+                read_resource_settings=ReadResourceSettings(ttl=30),
             )
         )
 
@@ -346,19 +379,7 @@ def build_middleware_stack(
         ),
         *([TargetRoutingMiddleware(target_router)] if target_router is not None else []),
         *policy_middleware,
-        ResponseCachingMiddleware(
-            call_tool_settings=CallToolSettings(
-                included_tools=[
-                    "comfyui_list_nodes",
-                    "comfyui_get_node_info",
-                    "comfyui_list_model_folders",
-                    "comfyui_list_extensions",
-                    "comfyui_get_server_features",
-                ],
-                ttl=30,
-            ),
-            read_resource_settings=ReadResourceSettings(ttl=30),
-        ),
+        *cache_middleware,
         ResponseLimitingMiddleware(
             max_size=500_000,
             tools=[
