@@ -15,6 +15,22 @@ model_search:
 
 security:
   mode: "audit"
+  # Profile bound to the implicit default target. Named targets get their own
+  # policy_profile field in the multi-target release.
+  default_profile: "default"
+  # Named policy profiles. When this block is omitted or empty, a `default`
+  # profile is synthesised from `mode` and `allowed_nodes` so existing configs
+  # keep working. Precedence: denied_nodes, paid nodes, require_approval_nodes,
+  # then allowed_nodes (an empty allowlist means "all except denied").
+  profiles:
+    default:
+      mode: "audit"
+      allowed_nodes: []
+      denied_nodes: []
+      require_approval_nodes: []
+      # Allow first-party cloud API nodes that incur third-party spend.
+      allow_paid_nodes: true
+      max_upload_size_mb: 50
 
 logging:
   audit_file: "~/.comfyui-mcp/audit.log"
