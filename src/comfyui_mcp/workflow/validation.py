@@ -81,6 +81,52 @@ def _link_source(value: Any) -> str | None:
     return None
 
 
+def required_inputs(class_type: str, object_info: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the server-advertised required input specs for ``class_type``.
+
+    The value is the raw ``input.required`` mapping from an ``object_info``
+    snapshot (field name -> ``[type, options]``).  An unknown class type or a
+    missing/odd ``input`` block yields an empty mapping, so callers stay
+    offline-safe and never invent a schema.
+    """
+    info = (object_info or {}).get(class_type)
+    if not isinstance(info, dict):
+        return {}
+    block = info.get("input")
+    if not isinstance(block, dict):
+        return {}
+    required = block.get("required")
+    return dict(required) if isinstance(required, dict) else {}
+
+
+def input_default(
+    class_type: str, field: str, object_info: dict[str, Any] | None
+) -> tuple[bool, Any]:
+    """Return ``(found, default)`` for an input advertised by ``object_info``.
+
+    Searches both ``required`` and ``optional`` inputs.  ``found`` is false
+    when the class, field, or advertised default is absent — the caller must
+    treat that as "no safe default" rather than guessing.
+    """
+    info = (object_info or {}).get(class_type)
+    if not isinstance(info, dict):
+        return False, None
+    block = info.get("input")
+    if not isinstance(block, dict):
+        return False, None
+    for section in ("required", "optional"):
+        specs = block.get(section)
+        if not isinstance(specs, dict):
+            continue
+        spec = specs.get(field)
+        if not isinstance(spec, (list, tuple)) or len(spec) < 2:
+            continue
+        options = spec[1]
+        if isinstance(options, dict) and "default" in options:
+            return True, options["default"]
+    return False, None
+
+
 def _parent_map(workflow: Workflow) -> dict[str, set[str]]:
     parents: dict[str, set[str]] = {node_id: set() for node_id in workflow}
     for node_id, node_data in workflow.items():
