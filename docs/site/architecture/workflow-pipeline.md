@@ -1,9 +1,9 @@
 ---
 type: reference
 title: "Workflow pipeline"
-description: "What happens between a workflow tool call and ComfyUI's /prompt endpoint — inspection, validation, elicitation, submission."
+description: "What happens between a workflow tool call and ComfyUI's /prompt endpoint — inspection, validation, slot edits, repair, elicitation, submission."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Workflow pipeline
@@ -61,6 +61,32 @@ analysis:
   own `validate_loops`: `loop_end_without_start`, `loop_start_without_end`,
   `ambiguous_loop_nesting`, `loop_escape`, `loop_accumulate_from_body`.
   Zero cost when no loop nodes exist.
+
+## The slot, diff, and repair layer
+
+Editing is separate from submission and is built from three pure modules under
+`src/comfyui_mcp/workflow/`:
+
+- **`workflow/slots.py`** — canonical addressing. `list_slots` / `apply_overrides` give
+  every editable input an address `{node_id, field, path, format,
+  qualified_id}` for both API graphs and UI exports. Subgraph interiors are
+  qualified by their instance path (`105:11`). Edits deep-copy the document and
+  link inputs are read-only.
+- **`workflow/diff.py`** — structural comparison. Nodes are matched by qualified id;
+  value changes and link rewiring are reported separately, and UI link ids are
+  normalised to their origin endpoint before comparison.
+- **`workflow/repair.py`** — allowlisted repair. `FIX_CODES` is the safety boundary:
+  `missing_required_input`, `dangling_link`, and `node_replacement`. Defaults
+  come from an `object_info` snapshot; a fix that cannot be justified is
+  returned as `unfixable`, never guessed.
+
+The tool layer (`tools/workflow.py`) wires these to
+`comfyui_list_workflow_slots`, `comfyui_set_workflow_slots`,
+`comfyui_diff_workflows`, and `comfyui_repair_workflow`. A mutation returns the
+edited document **plus a diff and a fresh validation** — `set_workflow_slots`
+and `repair_workflow` call `_validate_workflow` on the new document rather than
+reusing an earlier verdict. That refreshed verdict, not the pre-edit one, is
+what the pipeline downstream (inspection → policy → `/prompt`) should trust.
 
 ## The wait envelope
 

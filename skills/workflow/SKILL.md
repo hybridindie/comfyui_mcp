@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: Create a ComfyUI workflow from a template
+description: Create a ComfyUI workflow from a template, edit by slot, validate, and repair
 ---
 
 # Create Workflow
@@ -18,14 +18,39 @@ Create and optionally run a ComfyUI workflow. Template or description provided b
      create_workflow(template="txt2img", params='{"prompt": "a sunset", "width": 768}')
      ```
 
-3. **Validate the workflow.** Call `comfyui_validate_workflow` with the workflow JSON returned from step 2. The response is a dict `{valid, errors, warnings, node_count, pipeline}`. Report any entries in `errors` (blocking) and `warnings` (non-blocking).
+3. **Edit by slot, not by hand.** Prefer template slots over hand-editing graph
+   JSON. List the editable inputs, then set the ones you need:
+   ```
+   comfyui_list_workflow_slots(workflow="<json>")
+   comfyui_set_workflow_slots(workflow="<json>", overrides='{"3:steps": 30}')
+   ```
+   Addresses are `"<node_id>:<field>"` or `"<instance>:<node_id>:<field>"` for a
+   subgraph interior. Link inputs cannot be overridden. Use
+   `comfyui_modify_workflow` only for structural edits (add/remove/connect nodes),
+   and `comfyui_diff_workflows` to confirm what changed.
 
-4. **Present the workflow.** Show a summary of what the workflow does (nodes, connections, key parameters). Offer the user two options:
+4. **Validate the edited workflow.** Call `comfyui_validate_workflow` on the
+   workflow JSON you will actually run. The response is a dict
+   `{valid, errors, warnings, node_count, pipeline}`. Report any entries in
+   `errors` (blocking) and `warnings` (non-blocking).
+
+   **Fresh validation rule:** validate after every mutation. A `valid: true`
+   from before the edit (or from a different workflow) is not evidence about the
+   current graph.
+
+5. **Repair only with an explicit, allowlisted fix list.** If validation fails,
+   pass the specific fixes to `comfyui_repair_workflow`; supported codes are
+   `missing_required_input`, `dangling_link`, and `node_replacement`. Read
+   `applied` and `unfixable`, then check the returned `diff` and the **fresh
+   validation** in the same response before running.
+
+6. **Present the workflow.** Show a summary of what the workflow does (nodes, connections, key parameters). Offer the user two options:
    - **Run it** — call `comfyui_run_workflow` with `wait=True`. The response is a dict envelope: `{status, prompt_id, outputs, elapsed_seconds, warnings?}`. Read `status` to confirm completion.
-   - **Modify it** — use `comfyui_modify_workflow` to add/remove nodes or change parameters, then re-validate
+   - **Modify it** — use `comfyui_set_workflow_slots` for value changes or `comfyui_modify_workflow` for structure, then re-validate (fresh validation each time).
 
 ## Notes
 
+- Slot and repair mutations return a diff plus a fresh validation result; after a structural `comfyui_modify_workflow`, run `comfyui_diff_workflows` and then validate. Never run a graph on a stale `valid: true`.
 - Use `comfyui_summarize_workflow` for a human-readable text or Mermaid overview (`output_format="text"` or `"mermaid"`).
 - Use `comfyui_analyze_workflow` if you need the structured analysis as a dict (fields like `pipeline`, `models`, `parameters`) without parsing prose.
 - For simple text-to-image generation, `/comfy:gen` is faster.
