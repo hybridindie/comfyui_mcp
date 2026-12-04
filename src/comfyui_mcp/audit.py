@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import threading
@@ -13,6 +15,15 @@ from typing import Any
 from pydantic import BaseModel, Field, model_serializer
 
 _logger = logging.getLogger(__name__)
+
+_RECORD_VERSION = 1
+_TAIL_CHUNK_SIZE = 64 * 1024
+
+# Bounded read helper defaults. read_records is the supported path for other
+# tools (e.g. the policy decision listing), so it must never load an unbounded
+# audit log into memory.
+_DEFAULT_READ_LIMIT = 1000
+_MAX_READ_LIMIT = 10_000
 
 _SENSITIVE_PATTERNS = frozenset(
     {
@@ -52,6 +63,22 @@ def _redact_sensitive(data: dict[str, object]) -> dict[str, object]:
     return result
 
 
+def canonical_record_json(record: dict[str, Any]) -> str:
+    """Return the canonical JSON used to hash a record.
+
+    The record's own ``hash`` field is excluded: it is the value being
+    computed, not part of the hashed payload. Keys are sorted and separators
+    are fixed so the same record always produces the same bytes.
+    """
+    payload = {k: v for k, v in record.items() if k != "hash"}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def compute_record_hash(record: dict[str, Any]) -> str:
+    """Compute the SHA-256 of a record's canonical payload (excluding ``hash``)."""
+    return hashlib.sha256(canonical_record_json(record).encode("utf-8")).hexdigest()
+
+
 class AuditRecord(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     tool: str
@@ -63,6 +90,14 @@ class AuditRecord(BaseModel):
     duration_ms: int = 0
     status: str = ""
     extra: dict[str, object] = {}
+
+    # Hash-chain metadata. Zero/empty values mean the record is legacy (written
+    # before chaining existed); the serializer omits the chain block so old
+    # records keep their original shape.
+    seq: int = 0
+    prev_hash: str = ""
+    hash: str = ""
+    record_version: int = 0
 
     @model_serializer
     def serialize(self) -> dict[str, object]:
@@ -85,7 +120,124 @@ class AuditRecord(BaseModel):
             data["status"] = self.status
         if self.extra:
             data["extra"] = _redact_sensitive(self.extra)
+        if self.record_version or self.seq or self.prev_hash or self.hash:
+            data["seq"] = self.seq
+            data["prev_hash"] = self.prev_hash
+            data["record_version"] = self.record_version or _RECORD_VERSION
+            if self.hash:
+                data["hash"] = self.hash
         return data
+
+
+def _read_last_record(path: Path) -> dict[str, Any] | None:
+    """Return the last parseable record from the audit log, if any.
+
+    Reads backwards in chunks so appending stays cheap on a large log. A
+    malformed trailing line is skipped so the logger can continue from the last
+    good record; the verifier still reports the malformed line.
+    """
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            position = fh.tell()
+            buffer = b""
+            while position > 0:
+                step = min(_TAIL_CHUNK_SIZE, position)
+                position -= step
+                fh.seek(position)
+                buffer = fh.read(step) + buffer
+                lines = buffer.split(b"\n")
+                # Unless we reached the start of the file, the first line in
+                # the buffer may be truncated — ignore it.
+                candidates = lines if position == 0 else lines[1:]
+                for raw in reversed(candidates):
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(data, dict):
+                        return data
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        _logger.warning("AUDIT LOG: cannot read previous record: %s", e)
+    return None
+
+
+def _next_chain_state(last: dict[str, Any] | None) -> tuple[int, str]:
+    """Return ``(seq, prev_hash)`` for the next record.
+
+    A legacy tail (no ``hash``) starts a fresh chain at seq 1. Otherwise the
+    new record links to the tail's hash and sequence.
+    """
+    if isinstance(last, dict):
+        last_hash = last.get("hash")
+        if isinstance(last_hash, str) and last_hash:
+            last_seq = last.get("seq")
+            if isinstance(last_seq, int) and not isinstance(last_seq, bool) and last_seq >= 0:
+                return last_seq + 1, last_hash
+            return 1, last_hash
+    return 1, ""
+
+
+def read_records(
+    path: str | Path,
+    limit: int = _DEFAULT_READ_LIMIT,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Read parsed audit records, newest-last, with a bounded window.
+
+    ``offset`` and ``limit`` apply to valid records (malformed lines are
+    skipped and logged). Legacy records without chain metadata are returned
+    unchanged so callers can continue to read pre-chain logs. The result is
+    capped at ``_MAX_READ_LIMIT`` even when a larger limit is requested.
+    """
+    if limit <= 0:
+        return []
+
+    capped_limit = min(limit, _MAX_READ_LIMIT)
+    skip = max(offset, 0)
+    records: list[dict[str, Any]] = []
+    audit_path = Path(path)
+
+    try:
+        with audit_path.open(encoding="utf-8") as fh:
+            for line_number, raw in enumerate(fh, start=1):
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except json.JSONDecodeError:
+                    _logger.warning(
+                        "AUDIT LOG: skipping malformed line %d in %s",
+                        line_number,
+                        audit_path,
+                    )
+                    continue
+                if not isinstance(parsed, dict):
+                    _logger.warning(
+                        "AUDIT LOG: skipping non-object line %d in %s",
+                        line_number,
+                        audit_path,
+                    )
+                    continue
+                if skip:
+                    skip -= 1
+                    continue
+                records.append(parsed)
+                if len(records) >= capped_limit:
+                    break
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        _logger.warning("AUDIT LOG: cannot read records: %s", e)
+        return []
+
+    return records
 
 
 class AuditLogger:
@@ -174,6 +326,18 @@ class AuditLogger:
                 return
             if not self._ensure_dir():
                 return
+            seq, prev_hash = _next_chain_state(_read_last_record(self._audit_file))
+            record.seq = seq
+            record.prev_hash = prev_hash
+            record.record_version = _RECORD_VERSION
+            record.hash = ""
+
+            # Hash the exact redacted JSON payload that will be written, minus
+            # the hash itself. model_dump_json() applies the record serializer,
+            # which redacts sensitive keys in ``extra`` before hashing.
+            payload = json.loads(record.model_dump_json())
+            record.hash = compute_record_hash(payload)
+
             data = (record.model_dump_json() + "\n").encode()
             if self._max_bytes > 0:
                 try:
