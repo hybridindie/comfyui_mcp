@@ -16,6 +16,7 @@ from comfyui_mcp.dependencies import get_workflow_limiter
 from comfyui_mcp.security.inspector import WorkflowInspector
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer, PathValidationError
+from comfyui_mcp.workflow.convert import ui_to_api as _ui_to_api
 from comfyui_mcp.workflow.diff import diff_workflows as _diff_workflows
 from comfyui_mcp.workflow.operations import apply_operations
 from comfyui_mcp.workflow.repair import repair_workflow as _repair_workflow
@@ -28,6 +29,17 @@ from comfyui_mcp.workflow.validation import analyze_workflow as _analyze_workflo
 from comfyui_mcp.workflow.validation import validate_workflow as _validate_workflow
 
 _MAX_WORKFLOW_JSON_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+async def _as_api_workflow(workflow: Workflow, client: ComfyUIClient) -> tuple[Workflow, list[str]]:
+    """Convert a UI export to API format, or pass an API graph through."""
+    if _detect_format(workflow) == "api":
+        return workflow, []
+    object_info: dict[str, Any] | None = None
+    with contextlib.suppress(httpx.HTTPError, OSError):
+        object_info = await client.get_object_info()
+    return _ui_to_api(workflow, object_info=object_info)
+
 
 _PATH_LIKE_TEMPLATE_PARAMS = {
     "model",
@@ -408,7 +420,9 @@ def register_workflow_tools(
         available models, dangerous nodes, and suspicious inputs.
 
         Args:
-            workflow (required): JSON string of the workflow to validate.
+            workflow (required): JSON string of the workflow to validate. API
+                format is preferred; a UI export is converted with the live
+                object_info schema.
 
         Returns:
             Dict with keys:
@@ -440,9 +454,14 @@ def register_workflow_tools(
 
         if not isinstance(wf, dict):
             raise ValueError("Workflow must be a JSON object keyed by node IDs")
+        source_format = _detect_format(wf)
         wf = cast(Workflow, wf)
+        wf, format_warnings = await _as_api_workflow(wf, client)
 
         result = await _validate_workflow(wf, client, inspector)
+        if format_warnings:
+            result["warnings"].extend(format_warnings)
+        result["source_format"] = source_format
         await audit.async_log(
             tool="validate_workflow",
             action="validated",

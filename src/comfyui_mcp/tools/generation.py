@@ -34,6 +34,8 @@ from comfyui_mcp.security.inspector import (
 from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer
+from comfyui_mcp.workflow.convert import ui_to_api as _ui_to_api
+from comfyui_mcp.workflow.slots import detect_format as _detect_format
 from comfyui_mcp.workflow.templates import create_from_template as _create_from_template
 from comfyui_mcp.workflow.types import Workflow
 from comfyui_mcp.workflow.validation import INPUT_NODE_TYPES as _INPUT_NODE_TYPES
@@ -175,6 +177,20 @@ async def _active_policy_profile(
     return policy_engine.profile_for(str(profile_name))
 
 
+async def _to_api_workflow(
+    workflow: Workflow,
+    client: ComfyUIClient,
+) -> tuple[Workflow, list[str]]:
+    """Convert a UI export to API format, or return an API graph unchanged."""
+    if _detect_format(workflow) == "api":
+        return workflow, []
+    object_info: dict[str, Any] | None = None
+    with contextlib.suppress(httpx.HTTPError, OSError):
+        object_info = await client.get_object_info()
+    api, warnings = _ui_to_api(workflow, object_info=object_info)
+    return api, warnings
+
+
 async def _submit_workflow(
     *,
     wf: dict[str, Any],
@@ -194,6 +210,7 @@ async def _submit_workflow(
     policy_arguments: dict[str, Any] | None = None,
     approval_store: ApprovalStore | None = None,
     approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+    format_warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Inspect, submit, and optionally wait for a workflow.
 
@@ -532,8 +549,10 @@ async def _submit_workflow(
     )
 
     def _attach_warnings(envelope: dict[str, Any]) -> dict[str, Any]:
-        if inspection.warnings:
-            envelope["warnings"] = list(inspection.warnings)
+        warnings = list(inspection.warnings)
+        warnings.extend(format_warnings or [])
+        if warnings:
+            envelope["warnings"] = warnings
         return envelope
 
     if stream_events:
@@ -851,13 +870,14 @@ def register_generation_tools(
         per-node progress events while the workflow executes.
 
         Args:
-            workflow: JSON string of a ComfyUI workflow (API format).
-                      Each key is a node ID, each value has 'class_type' and 'inputs'.
+            workflow: JSON string of a ComfyUI workflow. API format is preferred;
+                      a UI export is converted with the live object_info schema.
             wait: If True, block until execution completes and return structured result
                   with status, outputs, and elapsed time. If False (default), return
                   immediately with just the prompt_id.
         """
         wf = _validate_workflow_json(workflow)
+        wf, format_warnings = await _to_api_workflow(wf, client)
         if partial_execution_targets:
             unknown = [nid for nid in partial_execution_targets if nid not in wf]
             if unknown:
@@ -880,6 +900,7 @@ def register_generation_tools(
             approval_store=store,
             approval_timeout=approval_timeout,
             policy_arguments={"workflow": wf},
+            format_warnings=format_warnings,
         )
 
     tool_fns["comfyui_run_workflow"] = comfyui_run_workflow
@@ -919,9 +940,11 @@ def register_generation_tools(
         need the final result.
 
         Args:
-            workflow: JSON string of a ComfyUI workflow (API format).
+            workflow: JSON string of a ComfyUI workflow. API format is preferred;
+                      a UI export is converted with the live object_info schema.
         """
         wf = _validate_workflow_json(workflow)
+        wf, format_warnings = await _to_api_workflow(wf, client)
         if partial_execution_targets:
             unknown = [nid for nid in partial_execution_targets if nid not in wf]
             if unknown:
@@ -944,6 +967,7 @@ def register_generation_tools(
             approval_store=store,
             approval_timeout=approval_timeout,
             policy_arguments={"workflow": wf},
+            format_warnings=format_warnings,
         )
 
     tool_fns["comfyui_run_workflow_stream"] = comfyui_run_workflow_stream

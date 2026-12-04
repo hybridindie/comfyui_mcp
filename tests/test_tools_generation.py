@@ -20,6 +20,7 @@ from comfyui_mcp.tools.generation import (
     register_generation_tools,
 )
 from comfyui_mcp.workflow.validation import analyze_workflow as _analyze_workflow
+from tests.test_workflow_slots import ui_workflow
 
 
 @pytest.fixture
@@ -90,6 +91,28 @@ class TestRunWorkflow:
         result = await tools["comfyui_run_workflow"](workflow=json.dumps(workflow))
         assert result["status"] == "submitted"
         assert result["prompt_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    @respx.mock
+    async def test_accepts_ui_export_and_converts_to_api(self, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.get("http://test:8188/object_info").mock(return_value=httpx.Response(200, json={}))
+        route = respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(
+                200, json={"prompt_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+            )
+        )
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp, client, audit, limiter, inspector, sanitizer=sanitizer
+        )
+
+        result = await tools["comfyui_run_workflow"](workflow=json.dumps(ui_workflow()))
+
+        assert result["status"] == "submitted"
+        body = json.loads(route.calls.last.request.content)
+        assert body["prompt"]["3"]["class_type"] == "KSampler"
+        assert body["prompt"]["3"]["inputs"]["seed"] == 42
+        assert body["prompt"]["6"]["inputs"]["clip"] == ["4", 1]
 
     @respx.mock
     async def test_partial_execution_targets_reach_body(self, components):
