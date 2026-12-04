@@ -6,7 +6,13 @@ import copy
 
 import pytest
 
-from comfyui_mcp.workflow.slots import apply_overrides, detect_format, list_slots
+from comfyui_mcp.workflow import diff as diff_module
+from comfyui_mcp.workflow.slots import (
+    MAX_SUBGRAPH_DEPTH,
+    apply_overrides,
+    detect_format,
+    list_slots,
+)
 from comfyui_mcp.workflow.types import WorkflowAddress
 
 
@@ -300,6 +306,34 @@ class TestInvalidOverrides:
             )
 
         assert workflow == before
+
+    @pytest.mark.parametrize("path", [123, {"nested": "path"}, 1.5])
+    def test_malformed_path_is_rejected_and_names_the_address(self, path):
+        workflow = api_workflow()
+        before = copy.deepcopy(workflow)
+
+        with pytest.raises(ValueError, match=r"6:text.*path must be"):
+            apply_overrides(
+                workflow,
+                [{"address": {"node_id": "6", "field": "text", "path": path}, "value": "x"}],
+            )
+
+        assert workflow == before
+
+    def test_none_path_is_treated_as_no_path(self):
+        workflow = api_workflow()
+
+        result, diff = apply_overrides(
+            workflow,
+            [{"address": {"node_id": "6", "field": "text", "path": None}, "value": "a dog"}],
+        )
+
+        assert result["6"]["inputs"]["text"] == "a dog"
+        assert diff["changes"][0]["address"].path == ()
+
+
+def test_diff_reuses_the_public_subgraph_depth_constant():
+    assert diff_module.MAX_SUBGRAPH_DEPTH is MAX_SUBGRAPH_DEPTH
 
 
 def subgraph_ui_workflow() -> dict:

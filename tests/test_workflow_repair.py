@@ -99,6 +99,23 @@ def test_missing_required_input_applies_advertised_default() -> None:
     assert result["diff"]["removed_nodes"] == []
 
 
+def test_incoming_validation_is_recorded_as_provenance() -> None:
+    incoming = {"valid": False, "errors": ["Node '3': missing input 'seed'"]}
+    verdict = {"valid": True, "errors": [], "warnings": []}
+
+    result = repair_workflow(
+        workflow(),
+        incoming,
+        [{"code": "missing_required_input", "node_id": "3", "field": "seed"}],
+        object_info=object_info(),
+        validator=lambda doc: verdict,
+    )
+
+    assert result["input_validation"] == incoming
+    assert result["validation"] is verdict
+    assert result["input_validation"] is not result["validation"]
+
+
 def test_missing_required_input_without_advertised_default_is_unfixable() -> None:
     wf = {"1": {"class_type": "NoDefaultNode", "inputs": {}}}
     result = repair_workflow(
@@ -169,6 +186,25 @@ def test_dangling_link_removed_and_default_restored() -> None:
             "new": "sd_xl.safetensors",
         }
     ]
+
+
+def test_changed_inputs_and_changed_links_are_independent_objects() -> None:
+    wf = workflow()
+    wf["4"]["inputs"]["ckpt_name"] = ["99", 0]
+
+    result = repair_workflow(
+        wf,
+        None,
+        [{"code": "dangling_link", "node_id": "4", "field": "ckpt_name"}],
+        object_info=object_info(),
+    )
+
+    changed_input = result["diff"]["changed_inputs"][0]
+    changed_link = result["diff"]["changed_links"][0]
+    assert changed_input == changed_link
+
+    changed_input["field"] = "mutated"
+    assert changed_link["field"] == "ckpt_name"
 
 
 def test_link_to_existing_node_is_not_dangling() -> None:

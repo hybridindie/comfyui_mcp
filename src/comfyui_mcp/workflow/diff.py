@@ -17,9 +17,10 @@ never mutates them or contacts a server.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from comfyui_mcp.workflow.slots import (
+    MAX_SUBGRAPH_DEPTH,
     _api_node_map,
     _nested_api_subgraph,
     _subgraph_index,
@@ -28,16 +29,13 @@ from comfyui_mcp.workflow.slots import (
 )
 from comfyui_mcp.workflow.types import Slot, SlotValue
 
-# Guard against malicious or malformed self-referencing subgraph definitions.
-# Kept in step with comfyui_mcp.workflow.slots._MAX_SUBGRAPH_DEPTH.
-_MAX_SUBGRAPH_DEPTH = 32
-
 
 class LinkRef(TypedDict):
     """A normalised link endpoint: which node output a field reads."""
 
     node_id: str | None
     slot: int | float | None
+    raw: NotRequired[Any]
 
 
 class NodeChange(TypedDict):
@@ -210,7 +208,7 @@ def _collect_api_nodes(
         qualified = ":".join((*path, str(node_id)))
         out[qualified] = str(node.get("class_type", ""))
         nested = _nested_api_subgraph(node)
-        if nested is not None and depth < _MAX_SUBGRAPH_DEPTH:
+        if nested is not None and depth < MAX_SUBGRAPH_DEPTH:
             body = _api_node_map(nested)
             if body:
                 _collect_api_nodes(body, (*path, str(node_id)), depth + 1, out)
@@ -235,7 +233,7 @@ def _collect_ui_nodes(
         out[qualified] = str(node.get("type", ""))
 
         subgraph = _subgraph_lookup(node, subgraphs)
-        if subgraph is None or depth >= _MAX_SUBGRAPH_DEPTH:
+        if subgraph is None or depth >= MAX_SUBGRAPH_DEPTH:
             continue
         key = str(subgraph.get("id") or subgraph.get("name") or node_id)
         if key in seen:
@@ -287,7 +285,9 @@ def _link_ref(slot: Slot | None, workflow: Mapping[str, Any], path: list[str]) -
         if resolved is not None:
             return resolved
         return {"node_id": None, "slot": value}
-    return {"node_id": None, "slot": None}
+    # Carry the raw malformed value so two distinct bad links do not collapse
+    # into the same sentinel and hide a real rewiring.
+    return {"node_id": None, "slot": None, "raw": value}
 
 
 def _ui_link_index(
@@ -328,7 +328,7 @@ def _collect_ui_links(
         if not isinstance(node, dict):
             continue
         subgraph = _subgraph_lookup(node, subgraphs)
-        if subgraph is None or depth >= _MAX_SUBGRAPH_DEPTH:
+        if subgraph is None or depth >= MAX_SUBGRAPH_DEPTH:
             continue
         node_id = str(node.get("id", ""))
         key = str(subgraph.get("id") or subgraph.get("name") or node_id)
@@ -338,7 +338,15 @@ def _collect_ui_links(
 
 
 def _value_equal(left: SlotValue, right: SlotValue) -> bool:
-    """JSON-ish equality that keeps booleans distinct from 0/1."""
+    """JSON-ish equality that keeps booleans distinct from 0/1 at every depth."""
     if isinstance(left, bool) != isinstance(right, bool):
         return False
+    if isinstance(left, list):
+        if not isinstance(right, list) or len(left) != len(right):
+            return False
+        return all(_value_equal(item, other) for item, other in zip(left, right, strict=True))
+    if isinstance(left, dict):
+        if not isinstance(right, dict) or left.keys() != right.keys():
+            return False
+        return all(_value_equal(left[key], right[key]) for key in left)
     return left == right

@@ -55,6 +55,7 @@ class RepairResult(TypedDict):
     unfixable: list[UnfixableFix]
     diff: dict[str, Any]
     validation: dict[str, Any] | None
+    input_validation: dict[str, Any] | None
 
 
 def repair_workflow(
@@ -83,9 +84,10 @@ def repair_workflow(
         ``node_replacements`` (the server replacement map) is supplied, the
         pair must match it.
 
-    ``validation`` is accepted for provenance.  ``validator`` is an optional
-    synchronous callable run on the repaired document; its verdict is returned
-    under ``validation``.  No live client is required at any point.
+    ``validation`` is accepted for provenance and returned unchanged under
+    ``input_validation``.  ``validator`` is an optional synchronous callable run
+    on the repaired document; its verdict is returned under ``validation``.  No
+    live client is required at any point.
     """
     original = copy.deepcopy(dict(workflow))
     new_workflow = copy.deepcopy(dict(workflow))
@@ -151,6 +153,7 @@ def repair_workflow(
         "unfixable": unfixable,
         "diff": _diff_workflows(original, new_workflow),
         "validation": validation_result,
+        "input_validation": dict(validation) if validation is not None else None,
     }
 
 
@@ -333,7 +336,9 @@ def _diff_workflows(left: Mapping[str, Any], right: Mapping[str, Any]) -> dict[s
             change = {"node_id": node_id, "field": field, "old": old, "new": new}
             changed_inputs.append(change)
             if _is_link(old) or _is_link(new):
-                changed_links.append(change)
+                # The same shape is reported in both lists, but they must be
+                # independent objects so mutating one does not affect the other.
+                changed_links.append(dict(change))
 
     return {
         "added_nodes": added,
