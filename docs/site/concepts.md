@@ -3,7 +3,7 @@ type: concept
 title: "Core concepts"
 description: "The vocabulary the rest of the docs assume — tools, resources, prompts, the inspector, the sanitizer, elicitation."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-11-27
 ---
 
 # Core concepts
@@ -30,7 +30,7 @@ unwraps the Model Manager envelope. Transport details live in one place.
 Three component types, all served over MCP:
 
 - **Tools** (`comfyui_*`) — actions and queries the LLM calls explicitly.
-  53 of them across generation, workflow authoring, jobs, discovery, files,
+  56 of them across generation, workflow authoring, jobs, discovery, files,
   models, and custom nodes. Structured `dict` returns with generated
   `outputSchema`.
 - **Resources** (`comfyui://...`) — read-only state the LLM browses by URI
@@ -55,9 +55,12 @@ inspector parses the graph and checks:
 - **Suspicious inputs** — recursive pattern matching for `__import__()`,
   `eval()`, `exec()`, `os.system()`, `subprocess` in node inputs, including
   nested dicts/lists.
-- **Server-side replacements** — fetches ComfyUI's `/node_replacements` map
-  and warns when a submitted node will be silently rewritten before
-  validation (recursing into subgraphs).
+- **Server-side replacements** — fetches ComfyUI's `/node_replacements` map,
+  warns when a submitted node will be rewritten before validation, then
+  re-inspects the effective node: the replacement class and its remapped
+  inputs (including server-injected `set_value` constants), for every
+  candidate and inside subgraphs. Replacement targets the install does not
+  have are flagged as uninspectable.
 - **Subgraphs** — recurses into embedded subgraph node maps; emits an
   explicit warning when a reference has no inline map and inspection is
   incomplete.

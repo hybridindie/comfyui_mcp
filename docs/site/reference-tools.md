@@ -1,14 +1,14 @@
 ---
 type: reference
 title: "Tools"
-description: "All 53 comfyui_* tools, grouped by module, with parameters and return shapes."
+description: "All 56 comfyui_* tools, grouped by module, with parameters and return shapes."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-11-27
 ---
 
 # Tools
 
-All 53 tools. Generation/workflow/job tools return a uniform envelope
+All 56 tools. Generation/workflow/job tools return a uniform envelope
 (`status`, `prompt_id`, `outputs`, ...) — see the
 [workflow pipeline](./architecture/workflow-pipeline.md). List tools return
 the pagination envelope `{items, total, offset, limit, has_more}`.
@@ -18,6 +18,7 @@ the pagination envelope `{items, total, offset, limit, has_more}`.
 | Tool | Description |
 |------|-------------|
 | `comfyui_generate_image` | Text-to-image using a built-in workflow. Params: prompt, negative_prompt, width, height, steps, cfg, model. Set `wait=True` to block until complete and return outputs. Preflights the named model and fails fast (no `/prompt` round-trip) when absent. |
+| `comfyui_generate_batch` | Generate a bounded prompt/seed matrix (max 8 variants) with one rate-limit token; returns prompt ids and per-variant errors. Fetch with `comfyui_get_image` after polling progress. |
 | `comfyui_transform_image` | Image-to-image transformation. Params: image (filename), prompt, negative_prompt, strength (0.0–1.0), steps, cfg, model. Input must be uploaded via `comfyui_upload_image` first. |
 | `comfyui_inpaint_image` | Inpaint masked regions of an image. Params: image, mask (filenames), prompt, negative_prompt, strength, steps, cfg, model. Both files must be uploaded first. |
 | `comfyui_upscale_image` | Upscale an image using a model-based upscaler. Params: image (filename), upscale_model (default: `RealESRGAN_x4plus.pth`). |
@@ -66,8 +67,9 @@ the pagination envelope `{items, total, offset, limit, has_more}`.
 
 ## Custom node management
 
-> Requires ComfyUI-Manager on the target server; without it these tools
-> return a helpful error.
+> Requires ComfyUI-Manager — bundled with current ComfyUI releases behind
+> `--enable-manager` (verified on v0.46.3), or the standalone plugin on older
+> installs. Without it these tools return a helpful error.
 
 | Tool | Description |
 |------|-------------|
@@ -102,8 +104,10 @@ the pagination envelope `{items, total, offset, limit, has_more}`.
 
 | Tool | Description |
 |------|-------------|
-| `comfyui_upload_image` | Upload a base64 image. Path-sanitized; size enforced against server `max_upload_size`. Params: filename, image_data, subfolder, `destination="input"\|"output"\|"temp"` (default input), `overwrite` (default False — ComfyUI auto-renames duplicates). |
-| `comfyui_get_image` | Download a generated image. `response_format="data_uri"` (default) returns inline base64 — **raster `image/*` allow-listed** (SVG/unknown/missing content types rejected); `response_format="url"` returns a direct `/view` URL. Optional `preview_format="webp"\|"jpeg"` + `preview_quality=1-100` for server-rendered thumbnails. Optional `base_url_override`. Path-sanitized. |
+| `comfyui_upload_image` | Upload a base64 image. Raster/JSON extension allowlist (`security.allowed_extensions`); path-sanitized; size enforced against server `max_upload_size`. Params: filename, image_data, subfolder, `destination="input"\|"output"\|"temp"` (default input), `overwrite` (default False — ComfyUI auto-renames duplicates). |
+| `comfyui_upload_media` | Upload base64 video/audio for video-to-video, audio, VHS, and AnimateDiff workflows. Uses `security.allowed_media_extensions`, sends the real media content type, and applies the same traversal/size checks as image uploads. Params: filename, media_data, subfolder, `destination`, `overwrite`. Files are stored, not transcoded. |
+| `comfyui_get_image` | Download a generated image. `response_format="data_uri"` (default) returns a **plain `data:image/...;base64,...` string** of the full image — **raster `image/*` allow-listed** (SVG/unknown/missing content types rejected); `response_format="url"` returns a direct `/view` URL. Optional `preview_format="webp"\|"jpeg"` + `preview_quality=1-100` for server-rendered thumbnails. Optional `base_url_override`. Path-sanitized. Use `comfyui_get_output` for video/audio. |
+| `comfyui_get_output` | Retrieve a video, audio, image, or GIF output. `response_format="url"` (default) returns a `/view` link; `"path"` returns the ComfyUI-relative path; `"inline"` returns a data URI for small, allow-listed media (≤8 MiB) and falls back to a URL otherwise. Path-sanitized. |
 | `comfyui_list_outputs` | List generated output filenames from history. |
 | `comfyui_upload_mask` | Upload a mask image. Path-sanitized. Params: filename, mask_data, original_image, subfolder, original_subfolder, `destination`, `overwrite`. |
 | `comfyui_get_workflow_from_image` | Extract embedded workflow and prompt metadata from a ComfyUI-generated PNG. |

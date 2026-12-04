@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import random
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -15,7 +16,12 @@ from pydantic import Field
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
 from comfyui_mcp.progress import WebSocketProgress
-from comfyui_mcp.security.inspector import WorkflowBlockedError, WorkflowInspector
+from comfyui_mcp.security.consent import read_approval, request_approval, uses_input_required
+from comfyui_mcp.security.inspector import (
+    WorkflowBlockedError,
+    WorkflowInspector,
+    uses_server_replacement,
+)
 from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer
@@ -31,6 +37,7 @@ MAX_HEIGHT = 4096
 MIN_DIMENSION = 64
 
 _MAX_WORKFLOW_JSON_BYTES = 10 * 1024 * 1024  # 10 MB
+_MAX_BATCH_SIZE = 8
 
 
 def _validate_steps(steps: int) -> None:
@@ -185,7 +192,18 @@ async def _submit_workflow(
     node_replacements: dict[str, Any] | None = None
     with contextlib.suppress(httpx.HTTPError, OSError):
         node_replacements = await client.get_node_replacements()
-    inspection = inspector.inspect(wf, node_replacements=node_replacements)
+    known_node_types: set[str] | None = None
+    if node_replacements and uses_server_replacement(wf, node_replacements):
+        # Only needed to flag replacement targets that are not installed. The
+        # object_info payload is large, so fetch it only when a replacement
+        # actually applies (and it is cached client-side for 5 minutes).
+        with contextlib.suppress(httpx.HTTPError, OSError):
+            known_node_types = set((await client.get_object_info()).keys())
+    inspection = inspector.inspect(
+        wf,
+        node_replacements=node_replacements,
+        known_node_types=known_node_types,
+    )
     if model_checker is not None:
         model_warnings = await model_checker.check_models(wf, client)
         if model_warnings:
@@ -199,44 +217,99 @@ async def _submit_workflow(
         "nodes_used": inspection.nodes_used,
         "warnings": inspection.warnings,
     }
-    if inspect_extra:
-        log_kwargs["extra"] = inspect_extra
+    extra = dict(inspect_extra or {})
+    if inspector.policy.is_configured:
+        extra["policy"] = inspector.policy.describe()
+    if extra:
+        log_kwargs["extra"] = extra
     if model_checker is not None:
         log_kwargs["status"] = "allowed"
     await audit.async_log(**log_kwargs)
 
-    # Elicitation gate (Phase 5): in enforce mode with warnings, ask the user
-    # to confirm before submitting. Only fires when ctx is provided (a live
-    # MCP request). Direct/test callers (ctx=None) keep the pre-existing
-    # behavior — WorkflowBlockedError is raised below for enforce + warnings.
+    # Enforce-mode warning policy. Hard policy violations (deny_nodes,
+    # max_nodes, model folders) already raised inside inspect(); this gate
+    # decides what a remaining warning means.
     if inspection.warnings and inspector.mode == "enforce":
-        if ctx is not None:
+        if inspector.on_warning == "allow":
             await audit.async_log(
                 tool=tool_name,
-                action="eliciting_confirmation",
+                action="policy_allowed",
                 extra={"warnings": inspection.warnings},
             )
-            elicit_result = await ctx.elicit(
-                message=(
-                    f"Workflow has {len(inspection.warnings)} warning(s) in "
-                    f"enforce mode: {inspection.warnings}. Proceed with submission?"
-                ),
-                response_type=bool,
+        elif inspector.on_warning == "block":
+            await audit.async_log(
+                tool=tool_name,
+                action="policy_blocked",
+                extra={"warnings": inspection.warnings},
             )
-            action = getattr(elicit_result, "action", None)
-            accepted = action == "accept"
-            data = getattr(elicit_result, "data", None) if accepted else None
-            if not (accepted and data is True):
-                await audit.async_log(
-                    tool=tool_name,
-                    action="elicitation_declined",
-                    extra={"action": action, "warnings": inspection.warnings},
-                )
-                raise WorkflowBlockedError(
-                    f"Workflow blocked by user — dangerous nodes: {inspection.warnings}"
-                )
+            raise WorkflowBlockedError(
+                "Workflow blocked by policy — warnings: " + "; ".join(inspection.warnings)
+            )
         else:
-            raise WorkflowBlockedError(f"Workflow blocked — dangerous nodes: {inspection.warnings}")
+            prompt = (
+                f"Workflow has {len(inspection.warnings)} warning(s) in enforce mode: "
+                f"{inspection.warnings}. Proceed with submission?"
+            )
+            if ctx is not None:
+                if uses_input_required(ctx):
+                    if ctx.input_responses is None:
+                        await audit.async_log(
+                            tool=tool_name,
+                            action="eliciting_confirmation",
+                            extra={
+                                "warnings": inspection.warnings,
+                                "channel": "input_required",
+                            },
+                        )
+                        # The SDK passes an InputRequiredResult through even when
+                        # the tool is annotated with its normal return shape.
+                        return request_approval(prompt)  # type: ignore[return-value]
+                    if not read_approval(ctx):
+                        await audit.async_log(
+                            tool=tool_name,
+                            action="elicitation_declined",
+                            extra={
+                                "warnings": inspection.warnings,
+                                "channel": "input_required",
+                            },
+                        )
+                        raise WorkflowBlockedError(
+                            f"Workflow blocked by user — dangerous nodes: {inspection.warnings}"
+                        )
+                    await audit.async_log(
+                        tool=tool_name,
+                        action="confirmed",
+                        extra={
+                            "warnings": inspection.warnings,
+                            "channel": "input_required",
+                        },
+                    )
+                else:
+                    await audit.async_log(
+                        tool=tool_name,
+                        action="eliciting_confirmation",
+                        extra={"warnings": inspection.warnings},
+                    )
+                    elicit_result = await ctx.elicit(
+                        message=prompt,
+                        response_type=bool,
+                    )
+                    action = getattr(elicit_result, "action", None)
+                    accepted = action == "accept"
+                    data = getattr(elicit_result, "data", None) if accepted else None
+                    if not (accepted and data is True):
+                        await audit.async_log(
+                            tool=tool_name,
+                            action="elicitation_declined",
+                            extra={"action": action, "warnings": inspection.warnings},
+                        )
+                        raise WorkflowBlockedError(
+                            f"Workflow blocked by user — dangerous nodes: {inspection.warnings}"
+                        )
+            else:
+                raise WorkflowBlockedError(
+                    f"Workflow blocked — dangerous nodes: {inspection.warnings}"
+                )
 
     # Fail fast if the caller asked us to wait but no progress tracker is
     # wired in — otherwise we'd silently return a submitted envelope and the
@@ -724,6 +797,131 @@ def register_generation_tools(
         )
 
     tool_fns["comfyui_generate_image"] = comfyui_generate_image
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=True,
+        )
+    )
+    async def comfyui_generate_batch(
+        prompts: Annotated[
+            list[str],
+            Field(
+                min_length=1,
+                max_length=_MAX_BATCH_SIZE,
+                description="Prompts to render. Each becomes one variant, or one row "
+                "of a prompt x seed matrix when `seeds` is provided.",
+            ),
+        ],
+        seeds: Annotated[
+            list[int] | None,
+            Field(
+                default=None,
+                max_length=_MAX_BATCH_SIZE,
+                description="Optional seeds. When set, the batch is prompts x seeds; "
+                "when omitted, each prompt gets one random seed.",
+            ),
+        ] = None,
+        negative_prompt: NegativePromptField = "bad quality, blurry",
+        width: WidthField = 512,
+        height: HeightField = 512,
+        steps: StepsField = 20,
+        cfg: CfgField = 7.0,
+        model: ModelNameField = "",
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Generate a bounded prompt/seed matrix with one default txt2img workflow each.
+
+        Submits asynchronously and returns the prompt ids, so the caller can poll
+        `comfyui_get_progress`/`comfyui_list_jobs` and fetch with
+        `comfyui_get_image`. Capped at 8 variants per call; the generation rate
+        limit counts the batch as one call, so submit another batch only after
+        this one finishes.
+        """
+        if not MIN_DIMENSION <= width <= MAX_WIDTH:
+            raise ValueError(f"width must be between {MIN_DIMENSION} and {MAX_WIDTH}")
+        if not MIN_DIMENSION <= height <= MAX_HEIGHT:
+            raise ValueError(f"height must be between {MIN_DIMENSION} and {MAX_HEIGHT}")
+        _validate_steps(steps)
+        _validate_cfg(cfg)
+
+        cleaned = [prompt.strip() for prompt in prompts]
+        if any(not prompt for prompt in cleaned):
+            raise ValueError("prompts must be non-empty strings")
+        if seeds is not None:
+            if not seeds:
+                raise ValueError("seeds must be non-empty when provided")
+            if any(seed < 0 for seed in seeds):
+                raise ValueError("seeds must be >= 0")
+
+        if seeds is None:
+            rng = random.SystemRandom()
+            pairs = [(prompt, rng.randint(0, 2**31 - 1)) for prompt in cleaned]
+        else:
+            pairs = [(prompt, seed) for prompt in cleaned for seed in seeds]
+        if len(pairs) > _MAX_BATCH_SIZE:
+            raise ValueError(
+                f"batch size {len(pairs)} exceeds the limit of {_MAX_BATCH_SIZE} variants"
+            )
+
+        if model:
+            await _validate_model_via_resource(folder="checkpoints", model=model, ctx=ctx)
+
+        variants: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for prompt, seed in pairs:
+            wf = _build_txt2img_workflow(prompt, negative_prompt, width, height, steps, cfg, model)
+            wf["3"]["inputs"]["seed"] = seed
+            try:
+                result = await _submit_workflow(
+                    wf=wf,
+                    tool_name="generate_batch",
+                    success_message="Batch image generation started.",
+                    wait=False,
+                    client=client,
+                    audit=audit,
+                    inspector=inspector,
+                    progress=progress,
+                    stream_events=False,
+                    model_checker=model_checker,
+                    inspect_extra={"prompt": prompt, "seed": seed, "batch": True},
+                    ctx=ctx,
+                )
+            except WorkflowBlockedError as exc:
+                errors.append({"prompt": prompt, "seed": seed, "error": f"blocked: {exc}"})
+                break
+            except Exception as exc:
+                errors.append(
+                    {"prompt": prompt, "seed": seed, "error": f"{type(exc).__name__}: {exc}"}
+                )
+                continue
+            variant = {
+                "prompt": prompt,
+                "seed": seed,
+                "prompt_id": result.get("prompt_id"),
+                "status": result.get("status"),
+            }
+            if result.get("warnings"):
+                variant["warnings"] = result["warnings"]
+            variants.append(variant)
+
+        status = "submitted" if not errors else ("partial" if variants else "error")
+        await audit.async_log(
+            tool="generate_batch",
+            action="batch_completed",
+            extra={"count": len(variants), "errors": len(errors)},
+        )
+        return {
+            "status": status,
+            "count": len(variants),
+            "variants": variants,
+            "errors": errors,
+        }
+
+    tool_fns["comfyui_generate_batch"] = comfyui_generate_batch
 
     @mcp.tool(
         annotations=ToolAnnotations(

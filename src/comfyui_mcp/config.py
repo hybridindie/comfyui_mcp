@@ -9,9 +9,11 @@ from typing import Literal
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _logger = logging.getLogger(__name__)
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 _DEFAULT_CONFIG_PATH = Path.home() / ".comfyui-mcp" / "config.yaml"
 
@@ -201,6 +203,23 @@ _DEFAULT_DANGEROUS_NODES = [
 ]
 
 _DEFAULT_ALLOWED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".json"]
+_DEFAULT_ALLOWED_MEDIA_EXTENSIONS = [
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".m4v",
+    ".mpg",
+    ".mpeg",
+    ".mp3",
+    ".wav",
+    ".flac",
+    ".ogg",
+    ".m4a",
+    ".aac",
+    ".opus",
+]
 _DEFAULT_ALLOWED_DOWNLOAD_DOMAINS = ["huggingface.co", "civitai.com"]
 _DEFAULT_ALLOWED_MODEL_EXTENSIONS = [".safetensors", ".ckpt", ".pt", ".pth", ".bin"]
 
@@ -240,12 +259,52 @@ class ComfyUISettings(BaseModel):
         return v
 
 
+class ToolsSettings(BaseModel):
+    """Tool-surface profile (issue #212).
+
+    ``full`` exposes every registered tool. ``core`` exposes the generation,
+    jobs, files, and discovery loop and hides the niche/destructive surface
+    (history, settings, downloads, node packs, subgraphs, presets). Hidden
+    tools are not listed and cannot be called by name.
+    """
+
+    profile: Literal["full", "core"] = "full"
+
+
+class SecurityPolicySettings(BaseModel):
+    """Declarative workflow policy (issue #211).
+
+    ``deny_nodes``, ``max_nodes`` and ``allowed_model_folders`` hard-block in
+    enforce mode (and warn in audit mode). ``warn_nodes`` adds class types to
+    the warning set. ``on_warning`` decides what an enforce-mode warning means:
+    ``elicit`` asks (default), ``block`` refuses (headless CI), ``allow`` logs
+    and proceeds.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    deny_nodes: list[str] = []
+    warn_nodes: list[str] = []
+    on_warning: Literal["elicit", "block", "allow"] = "elicit"
+    max_nodes: int = 0
+    allowed_model_folders: list[str] = []
+
+    @field_validator("max_nodes")
+    @classmethod
+    def non_negative_max_nodes(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("security.policy.max_nodes must be >= 0 (0 disables)")
+        return v
+
+
 class SecuritySettings(BaseModel):
     mode: Literal["audit", "enforce"] = "audit"
     allowed_nodes: list[str] = []
+    policy: SecurityPolicySettings = Field(default_factory=SecurityPolicySettings)
     dangerous_nodes: list[str] = list(_DEFAULT_DANGEROUS_NODES)
     max_upload_size_mb: int = 50
     allowed_extensions: list[str] = list(_DEFAULT_ALLOWED_EXTENSIONS)
+    allowed_media_extensions: list[str] = list(_DEFAULT_ALLOWED_MEDIA_EXTENSIONS)
     allowed_download_domains: list[str] = list(_DEFAULT_ALLOWED_DOWNLOAD_DOMAINS)
     allowed_model_extensions: list[str] = list(_DEFAULT_ALLOWED_MODEL_EXTENSIONS)
 
@@ -274,26 +333,78 @@ class RateLimitSettings(BaseModel):
 
 class LoggingSettings(BaseModel):
     audit_file: str = "~/.comfyui-mcp/audit.log"
+    # Rotate the live audit file at this size; 0 disables rotation.
+    max_bytes: int = 10 * 1024 * 1024
+    # Number of rotated files to keep (audit.log.1 … audit.log.N); 0 truncates.
+    backup_count: int = 5
+
+    @field_validator("max_bytes")
+    @classmethod
+    def non_negative_max_bytes(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("logging.max_bytes must be >= 0")
+        return v
+
+    @field_validator("backup_count")
+    @classmethod
+    def non_negative_backup_count(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("logging.backup_count must be >= 0")
+        return v
+
+
+class RemoteAuthSettings(BaseModel):
+    """Static bearer-token auth for the Streamable HTTP transport.
+
+    ``tokens`` maps an identity label to the *name* of the environment variable
+    holding that identity's token. Secrets stay in the environment; the YAML
+    never contains one. The resolved identity is recorded in the audit trail and
+    keys per-identity rate-limit buckets.
+    """
+
+    enabled: bool = False
+    tokens: dict[str, str] = Field(default_factory=lambda: {"default": "COMFYUI_MCP_HTTP_TOKEN"})
 
 
 class RemoteTransportSettings(BaseModel):
     enabled: bool = False
     host: str = "127.0.0.1"
     port: int = 8080
+    allow_unauthenticated: bool = False
+    auth: RemoteAuthSettings = Field(default_factory=RemoteAuthSettings)
 
     @field_validator("host")
     @classmethod
     def warn_non_localhost(cls, v: str) -> str:
-        if v not in ("127.0.0.1", "::1", "localhost"):
-            import logging
-
-            logging.getLogger("comfyui_mcp.config").warning(
-                "Streamable HTTP transport binding to %s — this exposes all MCP "
-                "tools without authentication. Only use behind a reverse proxy "
-                "with auth and TLS.",
+        if v not in _LOOPBACK_HOSTS:
+            _logger.warning(
+                "Streamable HTTP transport binding to %s — enable "
+                "transport.remote.auth (recommended) or allow_unauthenticated "
+                "and put it behind authenticated TLS.",
                 v,
             )
         return v
+
+    @model_validator(mode="after")
+    def require_auth_for_public_bind(self) -> RemoteTransportSettings:
+        if not self.enabled:
+            return self
+        if (
+            self.host not in _LOOPBACK_HOSTS
+            and not self.auth.enabled
+            and not self.allow_unauthenticated
+        ):
+            raise ValueError(
+                "transport.remote.host is not a loopback address; enable "
+                "transport.remote.auth or set transport.remote.allow_unauthenticated=true "
+                "(not recommended)"
+            )
+        if self.auth.enabled and not self.auth.tokens:
+            raise ValueError(
+                "transport.remote.auth.enabled requires at least one "
+                "identity: ENV_VAR entry under transport.remote.auth.tokens"
+            )
+        return self
 
 
 class TransportSettings(BaseModel):
@@ -321,6 +432,7 @@ class Settings(BaseModel):
     logging: LoggingSettings = LoggingSettings()
     transport: TransportSettings = TransportSettings()
     model_search: ModelSearchSettings = ModelSearchSettings()
+    tools: ToolsSettings = ToolsSettings()
     tasks: TasksSettings = TasksSettings()
 
 
@@ -334,10 +446,14 @@ def _apply_env_overrides(data: dict) -> dict:
         "COMFYUI_TIMEOUT_READ": ("comfyui", "timeout_read"),
         "COMFYUI_SECURITY_MODE": ("security", "mode"),
         "COMFYUI_AUDIT_FILE": ("logging", "audit_file"),
+        "COMFYUI_AUDIT_MAX_BYTES": ("logging", "max_bytes"),
+        "COMFYUI_AUDIT_BACKUP_COUNT": ("logging", "backup_count"),
         "COMFYUI_HUGGINGFACE_TOKEN": ("model_search", "huggingface_token"),
         "COMFYUI_CIVITAI_API_KEY": ("model_search", "civitai_api_key"),
         "COMFYUI_MAX_SEARCH_RESULTS": ("model_search", "max_search_results"),
         "COMFYUI_ALLOWED_DOWNLOAD_DOMAINS": ("security", "allowed_download_domains"),
+        "COMFYUI_ALLOWED_MEDIA_EXTENSIONS": ("security", "allowed_media_extensions"),
+        "COMFYUI_TOOLS_PROFILE": ("tools", "profile"),
         "COMFYUI_TASKS_ENABLED": ("tasks", "enabled"),
         "COMFYUI_TASKS_BACKEND_URL": ("tasks", "backend_url"),
     }
@@ -347,14 +463,39 @@ def _apply_env_overrides(data: dict) -> dict:
             section, key = path
             if section not in data:
                 data[section] = {}
-            if key in ("timeout_connect", "timeout_read", "max_search_results"):
+            if key in (
+                "timeout_connect",
+                "timeout_read",
+                "max_search_results",
+                "max_bytes",
+                "backup_count",
+            ):
                 data[section][key] = int(value)
             elif key in ("tls_verify", "enabled"):
                 data[section][key] = value.lower() in ("true", "1", "yes")
-            elif key == "allowed_download_domains":
+            elif key in ("allowed_download_domains", "allowed_media_extensions"):
                 data[section][key] = [d.strip() for d in value.split(",") if d.strip()]
             else:
                 data[section][key] = value
+
+    # Transport auth is three levels deep, so it is handled separately rather
+    # than widening env_map for every two-level entry.
+    auth_enabled = os.environ.get("COMFYUI_HTTP_AUTH_ENABLED")
+    allow_unauth = os.environ.get("COMFYUI_ALLOW_UNAUTHENTICATED_HTTP")
+    if auth_enabled is not None or allow_unauth is not None:
+        transport = data.setdefault("transport", {}).setdefault("remote", {})
+        if auth_enabled is not None:
+            transport.setdefault("auth", {})["enabled"] = auth_enabled.lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+        if allow_unauth is not None:
+            transport["allow_unauthenticated"] = allow_unauth.lower() in (
+                "true",
+                "1",
+                "yes",
+            )
     return data
 
 

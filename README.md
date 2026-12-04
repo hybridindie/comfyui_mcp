@@ -1,28 +1,32 @@
 # comfyui-mcp-secure
 
-A secure MCP (Model Context Protocol) server for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Enables AI assistants to generate images, run workflows, and manage jobs through ComfyUI — with built-in security controls that existing ComfyUI MCP servers lack.
+A secure MCP (Model Context Protocol) server for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Enables AI assistants to generate images, run workflows, and manage jobs through ComfyUI — with server-side security controls that other ComfyUI MCP servers leave out, including Comfy's own first-party [`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp).
 
-> **Using OpenCode?** This repo ships agent configuration under `.opencode/` — grounding rules (`.opencode/rules/`), a read-only `review` subagent, a `/preflight` command, and a graphify plugin — all pre-wired to the MCP server. See [AGENTS.md](./AGENTS.md) for the entry point. The server itself works with **any** MCP client over stdio or Streamable HTTP.
+> **Here to make images, not to run a server?** Start with the [For creators](https://hybridindie.github.io/comfyui_mcp/for-creators.html) track — setup with an AI agent, generation, editing, batches, video/audio outputs, and the skills that teach the assistant the flows.
+
+> **Using OpenCode or Claude Code?** This repo ships agent configuration under `.opencode/` and `.claude/` — grounding rules (`.claude/rules/`), a read-only `review` subagent, a `/preflight` command, and a graphify plugin — all pre-wired to the MCP server. See [AGENTS.md](./AGENTS.md) for the entry point. The server itself works with **any** MCP client over stdio or Streamable HTTP.
 
 ## Why this exists
 
-Every existing ComfyUI MCP server is a thin passthrough to ComfyUI's API with no security guardrails. They allow arbitrary workflow execution (including malicious custom nodes that run `eval`/`exec`), have no input validation, no file path sanitization, no rate limiting, and no audit trail.
+ComfyUI now has two first-party MCP servers: the hosted **Comfy Cloud MCP** (`cloud.comfy.org/mcp` — remote HTTP, OAuth, execution on Comfy Cloud GPUs) and the local **[`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp)** (`stdio`, 42 tools, built on `comfy-cli`). The local server is a careful, well-documented wrapper — but it is deliberately a convenience layer, not a policy layer. Its threat model accepts arbitrary workflow execution, unrestricted file access as the user, and lifecycle control by a prompt-injected agent, and it adds no per-call rate limiting or audit trail. Community servers are thinner still and vary in rigor.
 
-This server adds five security layers between the AI assistant and ComfyUI:
+This server adds five security layers that neither provides:
 
 | Layer | What it does |
 |-------|-------------|
-| **Workflow Inspector** | Parses every workflow before execution, extracts node types, flags dangerous patterns (`eval`, `exec`, `__import__`, `subprocess`). Recurses into subgraph nodes so nested dangerous nodes can't evade inspection. First-party ComfyUI cloud API nodes (Kling, Veo, OpenAI, Gemini, Recraft, etc. — 135 nodes across 16 vendors) are flagged by default for network egress + cost. Warns when a submitted `class_type` has a server-side replacement (`/node_replacements`) — what executes may differ from what was vetted. The warning lists every replacement candidate and recurses into subgraphs; the residual known limitation is that audit-mode inspection does not re-inspect the post-replacement graph. Configurable audit-only or enforcement mode. In enforce mode, dangerous-node and suspicious-input warnings **elicit the user** for confirmation before submission. |
+| **Workflow Inspector** | Parses every workflow before execution, extracts node types, flags dangerous patterns (`eval`, `exec`, `__import__`, `subprocess`). Recurses into subgraph nodes so nested dangerous nodes can't evade inspection. First-party ComfyUI cloud API nodes (Kling, Veo, OpenAI, Gemini, Recraft, etc. — 135 nodes across 16 vendors) are flagged by default for network egress + cost. Warns when a submitted `class_type` has a server-side replacement (`/node_replacements`) and re-inspects the effective node: the replacement class plus its remapped inputs (including server-injected `set_value` constants), for every candidate and inside subgraphs. Replacement targets absent from `/object_info` are flagged as uninspectable, so what executes is vetted, not just what was submitted. Configurable audit-only or enforcement mode. In enforce mode, dangerous-node and suspicious-input warnings **elicit the user** for confirmation before submission; on sessionless 2026-07-28+ connections the gate returns an `InputRequiredResult` and the client retries with the answer. |
 | **Path Sanitizer** | Validates all filenames, subfolders, and URL path segments — blocks path traversal (`../`), null bytes, percent-encoded attacks, absolute paths, and disallowed file extensions. Templated resources (`comfyui://models/{folder}`) also inherit FastMCP 4's built-in path-traversal screening. |
 | **SecurityMiddleware** | Centralized rate-limit checks + entry audit logging across every tool call via the FastMCP 4 `on_call_tool` hook. Sensitive tool arguments (`token`, `password`, `api_key`) are redacted before the audit record is written. |
 | **Audit Logger** | Structured JSON logging of every operation with automatic redaction of sensitive fields (tokens, passwords). |
 | **Selective API Surface** | Only exposes safe ComfyUI endpoints. Dangerous endpoints (`/userdata`, `/free`, `/users`) are never proxied. `/system_stats` is called internally by `comfyui_get_system_info` but only a strict whitelist (GPU VRAM, queue counts, version) is returned. |
 
+[How it compares](./docs/site/comparison.md) has the full side-by-side against the official server — including the areas where `comfy-mcp` is the better pick.
+
 ### Resources & Prompts (FastMCP 4)
 
 The server exposes read-only ComfyUI state as **resources** the LLM can browse by URI without a tool call, and **prompts** as reusable workflow-template recipes:
 
-- **Resources**: `comfyui://models/{folder}`, `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://system`, `comfyui://settings`
+- **Resources**: `comfyui://models/{folder}`, `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://jobs`, `comfyui://outputs`, `comfyui://system`, `comfyui://settings`
 - **Prompts**: `txt2img_prompt`, `img2img_prompt`, `inpaint_prompt`, `upscale_prompt`
 
 ### Dependency injection & background tasks (FastMCP 4)
@@ -85,6 +89,18 @@ Callers must update to read `result["items"]` instead of indexing the response d
 ```
 
 Previously these tools returned either a free-form sentence (`wait=False`) or a JSON-serialized string (`wait=True`/stream), forcing callers to try both shapes. Callers that previously parsed the response as text — or via `json.loads()` for `wait=True` — must update to read fields directly off the dict.
+
+## Which interface?
+
+| Need | Use |
+|------|-----|
+| Agent generation, custom workflows, remote or audited access | **This server** |
+| Launch/stop/update ComfyUI, logs, version switch, bulk node updates | **`comfy` CLI** (or the official local server) |
+| Local workstation, widest surface, no policy layer | **Official [`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp)** |
+| Cloud GPUs, partner models, billing | **Comfy Cloud MCP** |
+| Hand-authoring and visual debugging | **ComfyUI UI** |
+
+See [Which interface?](./docs/site/guides-which-tool.md) for the full task-by-task guide and boundary cases.
 
 ## Quick start
 
@@ -218,19 +234,21 @@ The MCP server communicates over stdio. Add one of the following configurations 
 
 > **Note:** `host.docker.internal` routes to your host machine from inside Docker. If ComfyUI runs on a remote server, replace with that server's URL. On Linux, you may need to add `--add-host=host.docker.internal:host-gateway`.
 
-### Agent configuration (OpenCode)
+### Agent configuration (OpenCode and Claude Code)
 
-This repository ships agent configuration under `.opencode/` for [OpenCode](https://opencode.ai) (and any harness that reads `AGENTS.md`). The server itself is harness-agnostic — it works with any MCP client over stdio or Streamable HTTP.
+This repository ships agent configuration under `.opencode/` for [OpenCode](https://opencode.ai) and `.claude/` for Claude Code (and any harness that reads `AGENTS.md`), rendered from the genesis harness. The server itself is harness-agnostic — it works with any MCP client over stdio or Streamable HTTP.
 
 Agent-related files in this repo:
 
 - `AGENTS.md` — harness-agnostic entry point; index of the grounding rules
-- `.opencode/opencode.json` — wires `context7` (MCP/FastMCP/Pydantic/httpx docs), a `review` subagent, a `/preflight` command, the graphify plugin, and a `watcher.ignore`
-- `.opencode/rules/` — path-scoped constitutional rules (security, architecture, tools, testing, workflow, enforcement, graphify); loaded as `instructions` in `opencode.json`
-- `.opencode/agents/review.md` — read-only pre-PR reviewer subagent
-- `.opencode/commands/preflight.md` — `/preflight` command (lint/format/type/tests gate)
-- `.opencode/hooks/check-no-skipped-tests.sh` — zero-skip suite-health gate
-- `.opencode/plugins/graphify.js` — knowledge-graph reminder plugin
+- `CLAUDE.md` / `my-workflows.md` — Claude Code entry (imports `AGENTS.md`) and personal workflow conventions
+- `.claude/rules/` — path-scoped grounding rules (security, architecture, tools, testing, workflow, enforcement, graphify, plus CI, packaging, async, logging and docs), indexed from `AGENTS.md`
+- `.claude/hooks/` — zero-skip, secret-scan and harness-drift gates (`guardrails.sh` runs them together)
+- `.opencode/opencode.json` — wires `context7` (MCP/FastMCP/Pydantic/httpx docs) and a `watcher.ignore`; loads `AGENTS.md` and `my-workflows.md`
+- `.claude/agents/review.md`, `.opencode/agents/review.md` — read-only pre-PR reviewer subagent
+- `/preflight`, `/ship-pr`, `/harness-eval` commands in `.claude/commands/` and `.opencode/commands/` (same body)
+- `.opencode/plugins/graphify.js` — knowledge-graph reminder plugin, auto-loaded from `.opencode/plugins/` (no `plugin` entry needed)
+- `.opencode/package.json`, `.opencode/package-lock.json` — pins `@opencode-ai/plugin` for the plugin runtime; `node_modules/` stays ignored
 - `skills/` — convenience recipes that wrap common multi-tool flows (`gen`, `workflow`, `status`, `progress`, `history`, `models`, `troubleshooting`, `workflows`)
 
 #### Skills
@@ -240,7 +258,11 @@ The `skills/` directory contains pre-authored recipes that wrap common multi-too
 | Skill | What it does |
 |---|---|
 | `gen <prompt>` | Generate an image. Picks a model via `comfyui_list_models`, calls `comfyui_generate_image(wait=True)`, fetches the result via `comfyui_get_image`. |
+| `edit <request>` | Route img2img vs inpaint vs upscale, upload the input, choose strength/model, fetch the result. |
 | `workflow <description>` | Build a workflow from a built-in template, validate it, then offer to run or modify. |
+| `batch <matrix>` | Generate a prompt/seed matrix in waves, respecting the generation limit, then collect the results. |
+| `security-review` | Audit dangerous nodes, derive an allowlist from the audit log, choose a warning policy, switch to enforce. |
+| `connect <client>` | Wire the server into Claude Code/Desktop, Cursor, OpenCode, or another client over stdio or HTTP. |
 | `workflows` | Knowledge skill — auto-applied when the conversation involves building/modifying workflows. Covers workflow JSON format, common node chains (txt2img/img2img/ControlNet/LoRA), and the key node reference. |
 | `status` | Show queue state (running + pending jobs). |
 | `progress <prompt_id>` | Per-job execution progress (current node, step X of Y, status). |
@@ -283,11 +305,21 @@ docker run --rm ghcr.io/hybridindie/comfyui_mcp:latest --help
 
 ## Tools
 
+### Tool profiles
+
+`tools.profile: "full"` (default) exposes every tool. `"core"` exposes the
+generation, jobs, files, and discovery loop (26 tools) and hides history,
+settings, downloads, node packs, subgraphs, presets, and other niche tools.
+Hidden tools are not listed in `tools/list` and a direct call by name returns
+`NotFoundError`, so the reduction is enforced server-side. Prompts and resources
+are unaffected.
+
 ### Generation & Workflows
 
 | Tool | Description |
 |------|-------------|
 | `comfyui_generate_image` | Text-to-image using a built-in workflow. Params: prompt, negative_prompt, width, height, steps, cfg, model. Set `wait=True` to block until complete and return outputs. |
+| `comfyui_generate_batch` | Generate a bounded prompt/seed matrix (max 8 variants) with one rate-limit token; returns prompt ids and per-variant errors. Fetch with `comfyui_get_image` after polling progress. |
 | `comfyui_transform_image` | Image-to-image transformation. Params: image (filename), prompt, negative_prompt, strength (0.0-1.0), steps, cfg, model. Input must be uploaded via `comfyui_upload_image` first. |
 | `comfyui_inpaint_image` | Inpaint masked regions of an image. Params: image, mask (filenames), prompt, negative_prompt, strength, steps, cfg, model. Both files must be uploaded first. |
 | `comfyui_upscale_image` | Upscale an image using a model-based upscaler. Params: image (filename), upscale_model (default: RealESRGAN_x4plus.pth). |
@@ -344,7 +376,7 @@ docker run --rm ghcr.io/hybridindie/comfyui_mcp:latest --help
 | `comfyui_update_custom_node` | Queue update for a custom node pack by `node_id`; optional restart and post-update security audit. |
 | `comfyui_get_custom_node_status` | Get custom node queue status (pending/running/completed). |
 
-> **Requires:** ComfyUI-Manager available on the target ComfyUI server. If unavailable, node-management tools return a helpful error.
+> **Requires:** ComfyUI-Manager. It is bundled with current ComfyUI releases behind `--enable-manager` (verified on v0.46.3); older installs need the standalone [ComfyUI-Manager](https://github.com/ltdrdata/ComfyUI-Manager) plugin. If unavailable, node-management tools return a helpful error.
 
 ### History
 
@@ -367,16 +399,23 @@ docker run --rm ghcr.io/hybridindie/comfyui_mcp:latest --help
 
 ### Server capability flags (`comfyui_get_server_features`)
 
-ComfyUI (v0.38+) advertises its capabilities at `GET /features`. Meaningful keys:
+ComfyUI (v0.38+; verified against v0.46.3) advertises its capabilities at `GET /features`. Meaningful keys:
 
 | Key | Meaning |
 |-----|---------|
 | `supports_preview_metadata` | Server-rendered preview thumbnails (webp/jpeg) available via `comfyui_get_image(preview_format=...)` |
 | `supports_model_type_tags` | Model listings carry type tags |
-| `max_upload_size` | Maximum upload payload in **bytes** (enforced locally by `comfyui_upload_image` before the request) |
+| `max_upload_size` | Maximum upload payload in **bytes** (enforced locally by `comfyui_upload_image` and `comfyui_upload_media` before the request) |
 | `node_replacements` | Server exposes a node replacement map (`/node_replacements`) |
 | `assets` | The SQLite asset catalogue is enabled (`--enable-assets`); when on, output/model trees are indexed server-side |
+| `partner_run_gate_enabled` | Upstream gates the local Run button behind sign-in when a graph contains partner (paid) nodes — a second layer beneath the inspector's dangerous-node warnings |
+| `partner_node_token` | Local API-node prompts are queued with a renewable partner-node token instead of the workspace token |
+| `local_web_sso` | ComfyUI offers browser sign-in (Cloud OAuth + PKCE) on `localhost`/`127.0.0.1`, so the local UI/API has an auth surface |
+| `deploy_to_cloud` | This install can deploy workflows to Comfy Cloud — network egress beyond the local box |
 | `extension.manager.supports_v4` | ComfyUI-Manager exposes its v4 API |
+| `extension.manager.supports_csrf_post` | ComfyUI-Manager 4.2.1+ accepts CSRF-protected POST state mutations (absence means an older manager) |
+
+The same payload also carries frontend flags (`show_signin_button`, `enable_telemetry`); the server exposes them but does not act on them.
 
 Older servers may omit keys — always treat them as optional. ComfyUI run-mode flags worth knowing (upstream, v0.38+): `--offline` (no outbound calls at all), `--disable-partner-nodes` (deprecates `--disable-api-nodes`; gates third-party API nodes like BFL/Ideogram/HeyGen).
 
@@ -401,8 +440,10 @@ The `comfyui_download_model` tool always sends a `previewFile` field (required b
 
 | Tool | Description |
 |------|-------------|
-| `comfyui_upload_image` | Upload a base64-encoded image to ComfyUI. Path-sanitized. Params: filename, image_data, subfolder, `destination="input"\|"output"\|"temp"` (default `input`), `overwrite` (default False — ComfyUI auto-renames duplicates). |
-| `comfyui_get_image` | Download a generated image. `response_format="data_uri"` (default) returns inline base64; `response_format="url"` returns a direct `/view` URL. With `data_uri`, optional `preview_format="webp"\|"jpeg"` + `preview_quality=1-100` request a server-rendered thumbnail (smaller payload, lossy). Optional `base_url_override` can override URL host per call. Path-sanitized. |
+| `comfyui_upload_image` | Upload a base64-encoded image to ComfyUI. Image/JSON allowlist (`security.allowed_extensions`); path-sanitized. Params: filename, image_data, subfolder, `destination="input"\|"output"\|"temp"` (default `input`), `overwrite` (default False — ComfyUI auto-renames duplicates). |
+| `comfyui_upload_media` | Upload base64 video/audio for VHS, AnimateDiff, video-to-video, and audio-driven workflows. Media allowlist (`security.allowed_media_extensions`), real content type, same traversal/size checks. Params: filename, media_data, subfolder, `destination`, `overwrite`. Not transcoded. |
+| `comfyui_get_image` | Download a generated image. `response_format="data_uri"` (default) returns a `data:image/...;base64,...` string of the full image; `response_format="url"` returns a direct `/view` URL. With `data_uri`, optional `preview_format="webp"\|"jpeg"` + `preview_quality=1-100` request a server-rendered thumbnail (smaller payload, lossy). Optional `base_url_override` can override URL host per call. Path-sanitized. Use `comfyui_get_output` for video/audio. |
+| `comfyui_get_output` | Retrieve a video, audio, image, or GIF output. `response_format="url"` (default) returns a `/view` link; `"path"` returns the ComfyUI-relative path; `"inline"` returns a data URI for small, allow-listed media (≤8 MiB) and falls back to a URL otherwise. Path-sanitized. |
 | `comfyui_list_outputs` | List generated output filenames from history. |
 | `comfyui_upload_mask` | Upload a mask image to ComfyUI. Path-sanitized. Params: filename, mask_data, original_image, subfolder, original_subfolder, `destination="input"\|"output"\|"temp"` (default `input`), `overwrite` (default False — ComfyUI auto-renames duplicates). |
 | `comfyui_get_workflow_from_image` | Extract embedded workflow and prompt metadata from a ComfyUI-generated PNG. |
@@ -419,6 +460,8 @@ resources inherit FastMCP 4's built-in path-traversal screening.
 | `comfyui://queue` | Current queue state — running and pending job counts. |
 | `comfyui://system` | Whitelisted system info: ComfyUI version, GPU VRAM, queue counts. Sensitive fields (hostname, OS, CPU, paths) excluded. |
 | `comfyui://settings` | ComfyUI server settings (sampler defaults, UI prefs, feature flags) from `GET /settings`. |
+| `comfyui://outputs` | Recent output files from history, newest first, with prompt/node/kind metadata (bounded to 100). |
+| `comfyui://jobs` | Queue ids plus a recent-history summary with per-prompt status and output counts (bounded to 20). |
 
 ### Prompts
 
@@ -475,6 +518,22 @@ security:
     - ".webp"
     - ".gif"
     - ".json"
+  allowed_media_extensions:        # comfyui_upload_media only; empty disables it
+    - ".mp4"
+    - ".webm"
+    - ".mov"
+    - ".mkv"
+    - ".avi"
+    - ".m4v"
+    - ".mpg"
+    - ".mpeg"
+    - ".mp3"
+    - ".wav"
+    - ".flac"
+    - ".ogg"
+    - ".m4a"
+    - ".aac"
+    - ".opus"
 
 rate_limits:                       # Requests per minute
   workflow: 10
@@ -489,16 +548,34 @@ model_search:
 
 logging:
   audit_file: "~/.comfyui-mcp/audit.log"
+  max_bytes: 10485760   # rotate at 10 MiB; 0 disables rotation
+  backup_count: 5       # audit.log.1 … audit.log.5
 
 transport:
   remote:
     enabled: false
     host: "127.0.0.1"
     port: 8080
+    allow_unauthenticated: false
+    auth:
+      enabled: false
+      tokens:
+        operator: COMFYUI_MCP_HTTP_TOKEN
+
+tools:
+  profile: "full"                 # "core": generation/jobs/files/discovery only
 ```
 
-When `transport.remote.enabled` is `true`, the server starts in Streamable HTTP mode and binds to `transport.remote.host` and `transport.remote.port`.
-Keep this bound to localhost unless you are running behind authenticated TLS reverse proxy infrastructure.
+When `transport.remote.enabled` is `true`, the server starts in Streamable HTTP mode and binds to `transport.remote.host` and `transport.remote.port`. A non-loopback bind is refused unless `auth.enabled` or `allow_unauthenticated` is set.
+
+**Bearer auth.** `auth.tokens` maps an identity label to the *name* of the environment variable holding that identity's token, so the secret stays out of the config file:
+
+```bash
+export COMFYUI_MCP_HTTP_TOKEN=$(openssl rand -hex 32)
+COMFYUI_HTTP_AUTH_ENABLED=true uv run comfyui-mcp-secure
+```
+
+Clients send `Authorization: Bearer <token>`. The identity label is recorded in the audit log's `identity` field and scopes per-client rate-limit buckets (two identities do not share a quota). Startup fails closed when auth is enabled but none of the configured token variables are set. TLS and OIDC belong at the reverse proxy; this is a static bearer gate, not an identity provider.
 
 ### Environment variables
 
@@ -513,12 +590,16 @@ Environment variables override config file values:
 | `COMFYUI_TIMEOUT_READ` | `comfyui.timeout_read` |
 | `COMFYUI_SECURITY_MODE` | `security.mode` |
 | `COMFYUI_AUDIT_FILE` | `logging.audit_file` |
+| `COMFYUI_AUDIT_MAX_BYTES` | `logging.max_bytes` |
+| `COMFYUI_AUDIT_BACKUP_COUNT` | `logging.backup_count` |
 | `COMFYUI_HUGGINGFACE_TOKEN` | `model_search.huggingface_token` |
 | `COMFYUI_CIVITAI_API_KEY` | `model_search.civitai_api_key` |
 | `COMFYUI_MAX_SEARCH_RESULTS` | `model_search.max_search_results` |
 | `COMFYUI_ALLOWED_DOWNLOAD_DOMAINS` | `security.allowed_download_domains` |
 | `COMFYUI_TASKS_ENABLED` | `tasks.enabled` (optional background tasks) |
 | `COMFYUI_TASKS_BACKEND_URL` | `tasks.backend_url` (`memory://` or `redis://...`) |
+| `COMFYUI_HTTP_AUTH_ENABLED` | `transport.remote.auth.enabled` |
+| `COMFYUI_ALLOW_UNAUTHENTICATED_HTTP` | `transport.remote.allow_unauthenticated` |
 
 ### HuggingFace and CivitAI API keys
 
@@ -617,7 +698,7 @@ security:
 
 ### Enforce mode
 
-Only explicitly approved nodes can run. Any workflow containing an unapproved node is rejected.
+When `allowed_nodes` is non-empty, only those nodes can run: any workflow containing a node outside the list is rejected before submission. With an empty list (the default), enforce mode relies on warnings plus the elicitation gate.
 
 ```yaml
 security:
@@ -633,9 +714,36 @@ security:
     - "LoraLoader"
 ```
 
-**Tip:** Use `comfyui_audit_dangerous_nodes` to identify dangerous nodes, run workflows in audit mode to see which nodes you use, then switch to enforce mode with that allowlist.
+**Tip:** Run workflows in audit mode, then generate the allowlist from the log:
+
+```bash
+uv run python scripts/policy_init.py            # review the suggestion
+uv run python scripts/policy_init.py --apply    # write security.allowed_nodes
+```
+
+The script counts `nodes_used` per inspected workflow, excludes dangerous and policy-denied nodes, and flags allowlist entries never observed. Use `comfyui_audit_dangerous_nodes` to review what it excluded, then switch to `mode: "enforce"`.
 
 **Elicitation gate (Phase 5):** when enforce mode is on and the inspector produces warnings (dangerous-node types, suspicious inputs like `eval()`/`exec()`, or missing models), the generation tools (`comfyui_run_workflow`, `comfyui_generate_image`, `comfyui_transform_image`, `comfyui_inpaint_image`, `comfyui_upscale_image`) ask the user to confirm before submitting — `ctx.elicit(..., response_type=bool)`. A decline or cancel raises `WorkflowBlockedError` without calling `post_prompt`. Unapproved-node enforcement (the `allowed_nodes` allowlist) still blocks hard inside the inspector before elicitation; the gate fires on the warning path. Programmatic callers without a live MCP context keep the pre-existing behavior (immediate `WorkflowBlockedError` in enforce mode with warnings).
+
+**Declarative policy (`security.policy`).** For headless or CI deployments, replace "any warning prompts" with explicit rules:
+
+```yaml
+security:
+  mode: enforce
+  policy:
+    deny_nodes: ["ExecutePython", "Terminal"]
+    warn_nodes: ["SomeRiskyNode"]
+    on_warning: "block"        # elicit (default) | block | allow
+    max_nodes: 200
+    allowed_model_folders: ["checkpoints", "loras"]
+```
+
+- `deny_nodes`, `max_nodes`, and `allowed_model_folders` hard-block in enforce mode and downgrade to warnings in audit mode.
+- `warn_nodes` adds class types to the warning set.
+- `on_warning: block` refuses on any remaining warning without prompting (CI-safe); `allow` logs and proceeds; `elicit` keeps the human gate.
+- Unknown keys are rejected at startup, and every fired rule names itself in the warning text and the audit record's `policy` snapshot.
+
+**Mutation consent gates:** enforce mode also covers operations outside workflow submission. `comfyui_install_custom_node`, `comfyui_uninstall_custom_node`, and `comfyui_update_custom_node` ask before the server runs third-party code — a pack install runs `pip` plus the pack's own install script — and `comfyui_update_settings` asks before merging server config. A decline or cancel raises `ConsentDeniedError` and the ComfyUI call is never made; callers without a live context fail closed in enforce mode. Audit mode keeps the previous non-blocking behavior.
 
 ## Audit log
 
@@ -651,6 +759,8 @@ grep '"warnings":\[' ~/.comfyui-mcp/audit.log | grep -v '"warnings":\[\]'
 
 Sensitive fields (`token`, `password`, `secret`, `api_key`, `authorization`) are automatically redacted from log entries.
 
+The file rotates at `logging.max_bytes` (default 10 MiB), keeping `logging.backup_count` files (default 5) named `audit.log.1` … `audit.log.N`; set `max_bytes: 0` to disable rotation. Rotation refuses to run through a symlinked backup path.
+
 ## Security
 
 ### Threat model
@@ -658,6 +768,8 @@ Sensitive fields (`token`, `password`, `secret`, `api_key`, `authorization`) are
 | Threat | Impact | Mitigation |
 |--------|--------|------------|
 | Arbitrary code execution via workflow nodes | Critical | Workflow inspector (audit/enforce mode) |
+| Third-party code execution via node installs/updates | Critical | Enforce-mode elicitation before install/update/uninstall (`ConsentDeniedError` on decline) |
+| Configuration tampering via settings mutation | Medium | Enforce-mode elicitation before `POST /settings` |
 | Path traversal via file operations | High | Path sanitizer blocks `..`, null bytes, encoded attacks, absolute paths |
 | Denial of service via request flooding | Medium | Token-bucket rate limiter per tool category |
 | Credential leakage in logs | Medium | Automatic redaction of `token`, `password`, `secret`, `api_key`, `authorization` |
@@ -669,7 +781,7 @@ Sensitive fields (`token`, `password`, `secret`, `api_key`, `authorization`) are
 **Workflow Inspector** (`security/inspector.py`)
 - Parses workflow JSON, extracts node types, checks against configurable blocklist
 - Recursive pattern matching for `__import__()`, `eval()`, `exec()`, `os.system()`, `subprocess` in all input values (including nested dicts/lists)
-- Audit mode: logs warnings, allows execution. Enforce mode: blocks unapproved nodes
+- Audit mode: logs warnings, allows execution. Enforce mode: blocks nodes outside a non-empty `allowed_nodes` allowlist, then elicits the user on remaining warnings
 - Limitation: static blocklist can be bypassed with obfuscation or unknown custom nodes
 
 **Path Sanitizer** (`security/sanitizer.py`)
@@ -686,6 +798,11 @@ Sensitive fields (`token`, `password`, `secret`, `api_key`, `authorization`) are
 - Sensitive tool arguments (`token`, `password`, `api_key`, ...) are redacted by the middleware before the entry audit record is written
 - `mask_error_details=True` on the server constructor masks internal exception tracebacks from clients — only `ToolError` messages (which we control) include details
 - Built-in FastMCP 4 middleware wired alongside `SecurityMiddleware` (see `build_middleware_stack()`): `ResponseCachingMiddleware` (caches read-only tools + the 4 `comfyui://` resources, 30s TTL), `ResponseLimitingMiddleware` (caps `list_nodes`/`list_models`/`get_history` payloads at 500KB), `PingMiddleware` (keeps long-lived HTTP connections alive), `StructuredLoggingMiddleware` (ops/observability, `include_payloads=False` — the AuditLogger already redacts).
+
+**HTTP Auth** (`security/auth.py`)
+- Static bearer tokens resolved at startup from environment variables named in `transport.remote.auth.tokens`; the config never holds a secret
+- A non-loopback bind is refused unless auth (or explicit `allow_unauthenticated`) is configured; enabling auth with no token variable set fails startup
+- Each request's identity label (never the token) is written to the audit trail and scopes per-identity rate-limit buckets
 
 **HTTP Client** (`client.py`)
 - Configurable TLS verification, connect/read timeouts
@@ -791,6 +908,13 @@ flowchart TB
 | Model Checker | `security/model_checker.py` | Proactive missing model detection in workflows |
 | Model Manager | `model_manager.py` | Lazy detection of ComfyUI-Model-Manager availability |
 
+## Roadmap
+
+Planned work lives in [ROADMAP.md](./ROADMAP.md) and is tracked under the
+[2026-11 roadmap tracker](https://github.com/hybridindie/comfyui_mcp/issues/214).
+The near-term focus is policy enforcement, HTTP auth, and compatibility
+automation — not feature parity with the official server.
+
 ## Development
 
 ### Project structure
@@ -882,7 +1006,7 @@ by Click's default):
 ```bash
 uv run python scripts/run_multimodel_eval.py \
     evals/comfyui_mcp_task.py@comfyui_mcp_phase4 \
-    --models ollama/gpt-oss:120b-cloud,ollama/qwen3-coder:480b-cloud,anthropic/claude-sonnet-4-6 \
+    --models ollama/gpt-oss:120b-cloud,ollama/glm-5.3-flash:cloud,anthropic/claude-sonnet-4-6 \
     --log-dir ./logs/phase4-cross-model
 ```
 
@@ -915,6 +1039,21 @@ git push origin v2.1.0
 
 The GitHub Actions workflow in `.github/workflows/pypi.yml` builds the sdist and wheel, verifies the metadata, and publishes to PyPI using GitHub Trusted Publishing on tag push. The GitHub Release is created manually after the workflow succeeds (`gh release create v<x.y.z>`). Before the first release, create the `comfyui-mcp-secure` project on PyPI, configure a trusted publisher for this repository in the PyPI project settings, and use the `pypi` GitHub environment.
 
+### Doctor
+
+`comfyui-mcp-doctor` checks the config, audit-path writability, transport/auth,
+ComfyUI reachability and `/features`, and the optional Manager/Model-Manager
+plugins. It prints a pass/warn/fail table with the next step for each failure.
+It ships with the package; `scripts/doctor.py` is the same command in a
+checkout:
+
+```bash
+comfyui-mcp-doctor
+comfyui-mcp-doctor --url http://gpu-box:8188
+comfyui-mcp-doctor --json
+uvx --from comfyui-mcp-secure comfyui-mcp-doctor
+```
+
 ### Smoke test against a live instance
 
 Verify connectivity, Model Manager availability, and download lifecycle against a running ComfyUI server:
@@ -931,6 +1070,18 @@ uv run python scripts/smoke_test.py --url http://localhost:8188
 ```
 
 The download probe uses a tiny (~520 KB) safetensors file from `hf-internal-testing/tiny-random-bert`. The file is created with a timestamped name and cleaned up automatically on every run.
+
+### Compatibility probe
+
+`scripts/compat_probe.py` checks this client against a live ComfyUI: the read-only endpoints the tools depend on, then a model-free `EmptyImage → SaveImage` round trip through `/prompt`, `/api/jobs`, `/history`, and `/view`. It exits non-zero on the first drift and prints the server version it tested.
+
+```bash
+uv run python scripts/compat_probe.py                    # full probe
+uv run python scripts/compat_probe.py --no-execute       # read-only
+uv run python scripts/compat_probe.py --url http://gpu-box:8188
+```
+
+The same probe runs nightly in the **ComfyUI compatibility** workflow against upstream `master`, so an endpoint or response-shape change fails CI instead of reaching users. The execution probe leaves one small `compat-probe-*` PNG in ComfyUI's output directory; CI containers are ephemeral, and local runs can delete it.
 
 ## Docker
 
