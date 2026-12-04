@@ -248,6 +248,12 @@ def _list_api(
 
 def _resolve_api_node(workflow: Mapping[str, Any], address: WorkflowAddress) -> dict[str, Any]:
     nodes = _api_node_map(workflow)
+    # Flattened subgraph prompts key interior nodes by their qualified id
+    # ("105:11") at the top level, so the whole id is a node key rather than a
+    # path step.
+    flat = nodes.get(address.qualified_id())
+    if flat is not None:
+        return flat
     for step in address.path:
         node = nodes.get(step)
         if node is None:
@@ -288,7 +294,7 @@ def _set_api_value(node: dict[str, Any], address: WorkflowAddress, value: Any) -
 
 
 def _subgraph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map subgraph instance types (id and name) to their definitions."""
+    """Map subgraph instance types (dict key and definition id) to definitions."""
     definitions = workflow.get("definitions")
     if not isinstance(definitions, dict):
         return {}
@@ -304,10 +310,13 @@ def _subgraph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         if not isinstance(entry, dict):
             continue
         subgraph_id = entry.get("id")
-        for alias in (key, subgraph_id, entry.get("name")):
+        # Alias only by the definitions key / id: a subgraph name is not an
+        # instance type, and matching it would confuse a real node class that
+        # happens to share the name with a subgraph instance.
+        for alias in (key, subgraph_id):
             if isinstance(alias, str) and alias:
                 index.setdefault(alias, entry)
-        for alias in (key, subgraph_id, entry.get("name")):
+        for alias in (key, subgraph_id):
             if isinstance(alias, int):
                 index.setdefault(str(alias), entry)
     return index
@@ -568,13 +577,21 @@ def _parse_override(
     override: Mapping[str, Any] | tuple[Any, Any], fmt: WorkflowFormat
 ) -> tuple[WorkflowAddress, Any]:
     if isinstance(override, Mapping):
-        address = override.get("address")
-        value = override.get("value")
-    elif isinstance(override, (tuple, list)) and len(override) == 2:
+        if "address" not in override:
+            raise ValueError("override requires an 'address' key")
+        address = _coerce_address(override["address"], fmt)
+        unknown = sorted(set(override) - {"address", "value"})
+        if unknown:
+            raise ValueError(
+                f"Invalid override for {_address_label(address)}: unknown keys {unknown}"
+            )
+        if "value" not in override:
+            raise ValueError(f"Override for {_address_label(address)} is missing 'value'")
+        return address, override["value"]
+    if isinstance(override, (tuple, list)) and len(override) == 2:
         address, value = override
-    else:
-        raise TypeError("override must be a mapping or an (address, value) pair")
-    return _coerce_address(address, fmt), value
+        return _coerce_address(address, fmt), value
+    raise TypeError("override must be a mapping or an (address, value) pair")
 
 
 def _coerce_address(address: Any, fmt: WorkflowFormat) -> WorkflowAddress:

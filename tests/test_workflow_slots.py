@@ -277,6 +277,30 @@ class TestInvalidOverrides:
 
         assert workflow == before
 
+    def test_mapping_override_requires_value(self):
+        workflow = api_workflow()
+        before = copy.deepcopy(workflow)
+
+        with pytest.raises(ValueError, match="6:text"):
+            apply_overrides(
+                workflow,
+                [{"address": {"node_id": "6", "field": "text"}}],
+            )
+
+        assert workflow == before
+
+    def test_mapping_override_rejects_unknown_keys(self):
+        workflow = api_workflow()
+        before = copy.deepcopy(workflow)
+
+        with pytest.raises(ValueError, match="6:text"):
+            apply_overrides(
+                workflow,
+                [{"address": {"node_id": "6", "field": "text"}, "value": "x", "bogus": 1}],
+            )
+
+        assert workflow == before
+
 
 def subgraph_ui_workflow() -> dict:
     return {
@@ -370,3 +394,62 @@ class TestSubgraphs:
         )
         assert result["105"]["inputs"]["subgraph"]["11"]["inputs"]["text"] == "bye"
         assert workflow["105"]["inputs"]["subgraph"]["11"]["inputs"]["text"] == "hi"
+
+    def test_flattened_api_subgraph_addressed_by_qualified_id(self):
+        workflow = {
+            "105:11": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": "hi"},
+            }
+        }
+        before = copy.deepcopy(workflow)
+
+        slots = _by_address(list_slots(workflow))
+        assert ("105:11", "text") in slots
+
+        result, diff = apply_overrides(
+            workflow,
+            [{"address": {"qualified_id": "105:11", "field": "text"}, "value": "bye"}],
+        )
+
+        assert workflow == before
+        assert result["105:11"]["inputs"]["text"] == "bye"
+        assert diff["changes"][0]["address"].qualified_id() == "105:11"
+
+    def test_subgraph_name_colliding_with_node_type_is_not_an_instance(self):
+        workflow = {
+            "nodes": [
+                {
+                    "id": 3,
+                    "type": "KSampler",
+                    "inputs": [_widget("seed")],
+                    "widgets_values": [42],
+                },
+                {"id": 105, "type": "sg-uuid", "inputs": [], "widgets_values": []},
+            ],
+            "links": [],
+            "definitions": {
+                "subgraphs": [
+                    {
+                        "id": "sg-uuid",
+                        "name": "KSampler",
+                        "nodes": [
+                            {
+                                "id": 11,
+                                "type": "CLIPTextEncode",
+                                "inputs": [_widget("text")],
+                                "widgets_values": ["hello"],
+                            }
+                        ],
+                        "links": [],
+                    }
+                ]
+            },
+        }
+
+        qualified = {slot["address"].qualified_id() for slot in list_slots(workflow)}
+
+        # The real KSampler node is not a subgraph instance even though a
+        # subgraph is named "KSampler"; only the actual instance recurses.
+        assert "3:11" not in qualified
+        assert "105:11" in qualified
