@@ -3,7 +3,7 @@ type: guide
 title: "Add to your MCP client"
 description: "Connect the server to OpenCode, Claude Desktop, Cursor, Docker, or any MCP client — stdio or Streamable HTTP with bearer auth."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # Add to your MCP client
@@ -179,10 +179,11 @@ listener on loopback.
 
 ## What the client sees
 
-On connect, the client discovers 56 tools, 7 resources
-(`comfyui://models/{folder}`, `comfyui://nodes/installed`,
+On connect, the client discovers 63 tools, 7 resources plus the templated
+`comfyui://models/{folder}` URI (`comfyui://nodes/installed`,
 `comfyui://queue`, `comfyui://jobs`, `comfyui://outputs`,
-`comfyui://system`, `comfyui://settings`), and 4 prompt recipes. Tool descriptions are written for agents — what the tool does, when
+`comfyui://system`, `comfyui://settings`, `comfyui://targets`), and 4
+prompt recipes. Tool descriptions are written for agents — what the tool does, when
 to use it, and what shape comes back.
 
 ## Optional: OpenCode skills for this repo's development

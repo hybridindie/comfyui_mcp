@@ -3,7 +3,7 @@ type: guide
 title: "Configure"
 description: "Point the server at your ComfyUI instance — config file, environment overrides, security mode, remote transport."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # Configure
@@ -26,8 +26,29 @@ comfyui:
   tls_verify: true
 ```
 
-The full config lives at `~/.comfyui-mcp/config.yaml` — every field with its
-default is in the [configuration reference](./reference-config.md).
+To drive more than one ComfyUI from the same server, use named `targets` and
+`comfyui_select_target` per session:
+
+```yaml
+targets_default: "local"
+targets:
+  local:
+    url: "http://127.0.0.1:8188"
+    policy_profile: "default"
+  render:
+    url: "https://render.example:8188"
+    auth:
+      type: "bearer"
+      token: "your-bearer-token"
+    tls_verify: true
+    policy_profile: "strict"
+```
+
+The `targets` block is YAML-only; `COMFYUI_URL`, `COMFYUI_TLS_VERIFY`, and the
+timeout variables still override the default target. Protect the config file
+when it contains credentials. The full config lives at
+`~/.comfyui-mcp/config.yaml` — every field with its default is in the
+[configuration reference](./reference-config.md).
 
 ## Environment variables override config
 
@@ -46,8 +67,10 @@ The complete variable table is on the [env vars](./reference-env-vars.md) page.
 nodes produce warnings but do not block. Right for development and solo use.
 
 **Enforce mode** — nodes outside a non-empty `allowed_nodes` are blocked hard;
-flagged workflows trigger a user-confirmation gate (MCP elicitation). Right for
-shared or exposed deployments:
+flagged workflows trigger a user-confirmation gate (MCP elicitation). For
+durable operator policy, use `security.profiles` instead: a profile returns
+`allow`, `deny`, or `require_approval` with a stable rule, and a target can bind
+one with `policy_profile`. Right for shared or exposed deployments:
 
 ```yaml
 security:

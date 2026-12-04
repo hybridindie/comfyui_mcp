@@ -3,7 +3,7 @@ type: reference
 title: "Resources & prompts"
 description: "The browsable comfyui:// surface and the workflow-recipe prompts."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Resources & prompts
@@ -25,6 +25,7 @@ The LLM can read state without spending a tool call:
 | `comfyui://system` | Whitelisted system info: ComfyUI version, GPU VRAM, queue counts |
 | `comfyui://settings` | ComfyUI server settings read from `GET /settings` |
 | `comfyui://outputs` | Recent history outputs (newest first, bounded to 100) |
+| `comfyui://targets` | Configured targets with URL, auth presence, TLS, policy profile, and the default selection; never credential values. |
 | `comfyui://jobs` | Queue ids and a recent-history summary (bounded to 20) |
 
 Templated resources (`comfyui://models/{folder}`) inherit FastMCP 4's

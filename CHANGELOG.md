@@ -12,6 +12,18 @@ server configuration, not only before a workflow runs.
 
 ### Added
 
+- Governed execution profiles *(#271, #289–#292)*: named `security.profiles`
+  with allow / deny / require-approval rules, a human approval gate before
+  `POST /prompt`, hash-chained audit records with `scripts/verify_audit.py`, and
+  `comfyui_list_policy_decisions`.
+- Authenticated multi-target gateway *(#277, #293–#297)*: named `targets` with
+  bearer/basic auth, per-target policy profiles, a pooled client per target,
+  session-stable target selection, `comfyui_select_target`,
+  `comfyui_list_targets`, and the `comfyui://targets` resource.
+- Workflow authoring and repair *(#283, #298–#301)*: canonical slot addresses
+  for API and UI exports, `comfyui_list_workflow_slots`,
+  `comfyui_set_workflow_slots`, `comfyui_diff_workflows`, and
+  `comfyui_repair_workflow` with allowlisted fixes and fresh validation.
 - Media output retrieval *(#228)*: `comfyui_get_output` fetches video,
   audio, image, or GIF outputs by URL (default), ComfyUI-relative path, or an
   inline data URI for small allow-listed media. Inline is capped at 8 MiB and

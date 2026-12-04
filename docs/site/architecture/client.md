@@ -3,7 +3,7 @@ type: reference
 title: "Client & transport"
 description: "The centralized ComfyUI client — request plumbing, envelope unwrapping, progress tracking, blocked endpoints."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Client & transport
@@ -23,6 +23,15 @@ retries, and response envelope quirks.
   `/free`, `/users`, and `/history` POST have no methods at all — enforced
   by `tests/test_blocked_endpoints.py`. See
   [blocked endpoints](../security-blocked-endpoints.md)
+
+## Targets and auth
+
+`TargetRegistry` supplies one `TargetConfig` per named ComfyUI instance.
+`TargetClientPool` lazily builds one `ComfyUIClient` per target, with the
+target's URL, TLS setting, timeouts, and optional bearer/basic headers.
+`TargetRouter` picks the client for the calling session and proxies the
+whole client surface, so tools never need to know which target they are on.
+Credential values never appear in `public_view()`, health output, or errors.
 
 ## Envelope unwrapping
 
@@ -52,8 +61,9 @@ updates without polling.
 
 ## System stats, whitelist-filtered
 
-`get_system_stats()` may call `/system_stats` — but its **only** permitted
-caller is the `comfyui_get_system_info` tool, which passes the response
-through a strict whitelist (ComfyUI version, GPU VRAM, queue counts) and
-never returns raw fields (hostname, OS, CPU, paths are dropped). Both the
-single-caller rule and the whitelist are test-pinned.
+`get_system_stats()` may call `/system_stats` — but only two callers are
+permitted: `comfyui_get_system_info`, which passes the response through a
+strict whitelist (ComfyUI version, GPU VRAM, queue counts) and drops raw
+fields (hostname, OS, CPU, paths), and the target health check, which reads
+only the ComfyUI version for a bounded liveness probe. Both callers and the
+whitelist are test-pinned.

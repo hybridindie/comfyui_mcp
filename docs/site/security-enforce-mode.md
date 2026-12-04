@@ -3,7 +3,7 @@ type: concept
 title: "Enforce mode & elicitation"
 description: "Hard blocks, allowlists, and the MCP elicitation gates that ask the human before flagged workflows, node installs, or settings mutations run."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # Enforce mode & elicitation
@@ -25,6 +25,16 @@ security:
     - "LoadImage"
     - "LoraLoader"
 ```
+
+## Policy profiles are the operator gate
+
+`security.profiles` is the durable operator policy evaluated on every
+submission. A profile returns `allow`, `deny`, or `require_approval` with a
+stable deciding rule; the selected target's `policy_profile` chooses it.
+`security.mode` / `allowed_nodes` remain the legacy global gate — a config
+without profiles synthesises a `default` profile from them. The older
+`security.policy` block still feeds the inspector's hard blocks and warnings.
+The profile gate runs before the warning/approval gate below.
 
 ## Two distinct gates, in order
 
