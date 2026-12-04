@@ -1,5 +1,7 @@
 """Tests for configuration loading."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -161,3 +163,111 @@ class TestModelSearchEnvOverrides:
         monkeypatch.setenv("COMFYUI_ALLOWED_MEDIA_EXTENSIONS", ".mp4, .mkv")
         data = _apply_env_overrides({})
         assert data["security"]["allowed_media_extensions"] == [".mp4", ".mkv"]
+
+
+class TestSecurityProfiles:
+    def test_default_settings_synthesise_audit_default_profile(self):
+        s = Settings()
+
+        assert s.security.default_profile == "default"
+        assert set(s.security.profiles) == {"default"}
+        profile = s.security.profiles["default"]
+        assert profile.name == "default"
+        assert profile.mode == "audit"
+        assert profile.allowed_nodes == []
+        assert profile.denied_nodes == []
+        assert profile.require_approval_nodes == []
+        assert profile.allow_paid_nodes is True
+        assert profile.max_upload_size_mb == 50
+
+    def test_default_profile_reproduces_legacy_mode_and_allowlist(self):
+        s = SecuritySettings(
+            mode="enforce",
+            allowed_nodes=["KSampler"],
+            max_upload_size_mb=80,
+        )
+
+        profile = s.profiles["default"]
+        assert profile.mode == "enforce"
+        assert profile.allowed_nodes == ["KSampler"]
+        assert profile.max_upload_size_mb == 80
+
+    def test_load_legacy_yaml_synthesises_default_profile(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "security": {
+                        "mode": "enforce",
+                        "allowed_nodes": ["KSampler", "SaveImage"],
+                    }
+                }
+            )
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.security.mode == "enforce"
+        assert settings.security.default_profile == "default"
+        profile = settings.security.profiles["default"]
+        assert profile.mode == "enforce"
+        assert profile.allowed_nodes == ["KSampler", "SaveImage"]
+        assert profile.name == "default"
+
+    def test_explicit_profiles_are_preserved(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "security": {
+                        "default_profile": "strict",
+                        "profiles": {
+                            "strict": {
+                                "mode": "enforce",
+                                "allowed_nodes": ["KSampler"],
+                                "denied_nodes": ["Terminal"],
+                                "allow_paid_nodes": False,
+                                "max_upload_size_mb": 25,
+                            }
+                        },
+                    }
+                }
+            )
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        profile = settings.security.profiles["strict"]
+        assert settings.security.default_profile == "strict"
+        assert profile.name == "strict"
+        assert profile.mode == "enforce"
+        assert profile.allowed_nodes == ["KSampler"]
+        assert profile.denied_nodes == ["Terminal"]
+        assert profile.allow_paid_nodes is False
+        assert profile.max_upload_size_mb == 25
+
+    def test_profile_name_defaults_to_map_key(self):
+        s = SecuritySettings(
+            profiles={"locked": {"mode": "enforce"}},
+            default_profile="locked",
+        )
+
+        assert s.profiles["locked"].name == "locked"
+
+    def test_unknown_default_profile_is_rejected(self):
+        with pytest.raises(ValueError, match="default_profile"):
+            SecuritySettings(profiles={"locked": {"mode": "enforce"}})
+
+    def test_profile_name_must_match_map_key(self):
+        with pytest.raises(ValueError, match="must match"):
+            SecuritySettings(
+                profiles={"locked": {"name": "other", "mode": "enforce"}},
+                default_profile="locked",
+            )
+
+    def test_example_config_loads(self):
+        example = Path(__file__).resolve().parents[1] / "config.example.yaml"
+
+        settings = load_settings(config_path=example)
+
+        assert "default" in settings.security.profiles

@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from comfyui_mcp.policy import PAID_NODE_CLASSES, PolicyProfile
+
 _logger = logging.getLogger(__name__)
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -45,161 +47,8 @@ _DEFAULT_DANGEROUS_NODES = [
     "Create Video from Path",  # was-node-suite: reads/writes arbitrary paths
     "Export API",  # was-node-suite: writes to arbitrary paths
     "saveTextToFile _O",  # QualityOfLifeSuit_Omar92: writes arbitrary files
-    # Network egress / billable — first-party ComfyUI cloud API nodes (PR #9129).
-    # These send user prompts/images to paid third-party services from the
-    # ComfyUI host, incurring real monetary cost. Refresh from
-    # comfy/api_nodes/ when ComfyUI core adds new vendors.
-    # BFL (Black Forest Labs / Flux)
-    "FluxProUltraImageNode",
-    "FluxProExpandNode",
-    "FluxProFillNode",
-    "FluxEraseNode",
-    "FluxVTONode",
-    "Flux2ImageNode",
-    "Flux3TextToVideoNode",
-    "Flux3ImageToVideoNode",
-    "Flux3VideoContinuationNode",
-    # Gemini (Google)
-    "GeminiNode",
-    "GeminiNodeV2",
-    "GeminiInputFiles",
-    "GeminiImageNode",
-    "GeminiImage2Node",
-    "GeminiNanoBanana2",
-    "GeminiNanoBanana2V2",
-    "GeminiVideoOmni",
-    # Ideogram
-    "IdeogramV3",
-    "IdeogramV4",
-    "IdeogramPImage",
-    # Kling
-    "KlingTextToVideoNode",
-    "KlingOmniProTextToVideoNode",
-    "KlingOmniProFirstLastFrameNode",
-    "KlingOmniProImageToVideoNode",
-    "KlingOmniProVideoToVideoNode",
-    "KlingOmniProEditVideoNode",
-    "KlingOmniProImageNode",
-    "KlingImage2VideoNode",
-    "KlingStartEndFrameNode",
-    "KlingVideoExtendNode",
-    "KlingLipSyncAudioToVideoNode",
-    "KlingLipSyncTextToVideoNode",
-    "KlingImageGenerationNode",
-    "KlingTextToVideoWithAudio",
-    "KlingImageToVideoWithAudio",
-    "KlingMotionControl",
-    "KlingVideoNode",
-    "KlingFirstLastFrameNode",
-    "KlingAvatarNode",
-    # Luma
-    "LumaReferenceNode",
-    "LumaConceptsNode",
-    "LumaImageNode",
-    "LumaImageModifyNode",
-    "LumaVideoNode",
-    "LumaImageToVideoNode",
-    "LumaImageNode2",
-    "LumaImageEditNode2",
-    "LumaRay32TextToVideoNode",
-    "LumaRay32ImageToVideoNode",
-    "LumaRay32KeyframeNode",
-    "LumaRay32KeyframesToVideoNode",
-    "LumaRay32VideoEditNode",
-    "LumaRay32VideoReframeNode",
-    "LumaRay32ExtendVideoNode",
-    # Minimax
-    "MinimaxTextToVideoNode",
-    "MinimaxImageToVideoNode",
-    "MinimaxSubjectToVideoNode",
-    "MinimaxHailuoVideoNode",
-    "MinimaxHailuo03TextToVideoNode",
-    "MinimaxHailuo03FirstLastFrameNode",
-    "MinimaxHailuo03ReferenceNode",
-    # Moonvalley
-    "MoonvalleyImg2VideoNode",
-    "MoonvalleyTxt2VideoNode",
-    "MoonvalleyVideo2VideoNode",
-    # OpenAI
-    "OpenAIDalle2",
-    "OpenAIDalle3",
-    "OpenAIGPTImage1",
-    "OpenAIGPTImageNodeV2",
-    "OpenAIChatNode",
-    "OpenAIInputFiles",
-    "OpenAIChatConfig",
-    # Pika
-    "PikaImageToVideoNode2_2",
-    "PikaTextToVideoNode2_2",
-    "PikaScenesV2_2",
-    "Pikadditions",
-    "Pikaswaps",
-    "Pikaffects",
-    "PikaStartEndFrameNode2_2",
-    # PixVerse
-    "PixverseTemplateNode",
-    "PixverseTextToVideoNode",
-    "PixverseImageToVideoNode",
-    "PixverseTransitionVideoNode",
-    # Recraft
-    "RecraftColorRGB",
-    "RecraftControls",
-    "RecraftStyleV3RealisticImage",
-    "RecraftStyleV3DigitalIllustration",
-    "RecraftStyleV3VectorIllustrationNode",
-    "RecraftStyleV3LogoRaster",
-    "RecraftStyleV3InfiniteStyleLibrary",
-    "RecraftCreateStyleNode",
-    "RecraftTextToImageNode",
-    "RecraftImageToImageNode",
-    "RecraftImageInpaintingNode",
-    "RecraftTextToVectorNode",
-    "RecraftVectorizeImageNode",
-    "RecraftReplaceBackgroundNode",
-    "RecraftRemoveBackgroundNode",
-    "RecraftCrispUpscaleNode",
-    "RecraftCreativeUpscaleNode",
-    "RecraftV4TextToImageNode",
-    "RecraftV4TextToVectorNode",
-    # Rodin (3D generation)
-    "Rodin3D_Regular",
-    "Rodin3D_Detail",
-    "Rodin3D_Smooth",
-    "Rodin3D_Sketch",
-    "Rodin3D_Gen2",
-    "Rodin3D_Gen25_Image",
-    "Rodin3D_Gen25_Text",
-    # Runway
-    "RunwayImageToVideoNodeGen3a",
-    "RunwayImageToVideoNodeGen4",
-    "RunwayFirstLastFrameNode",
-    "RunwayTextToImageNode",
-    "RunwayAleph2KeyframeNode",
-    "RunwayAleph2PromptImageNode",
-    "RunwayAleph2VideoToVideoNode",
-    # Stability AI
-    "StabilityStableImageUltraNode",
-    "StabilityStableImageSD_3_5Node",
-    "StabilityUpscaleConservativeNode",
-    "StabilityUpscaleCreativeNode",
-    "StabilityUpscaleFastNode",
-    # Tripo (3D generation)
-    "TripoTextToModelNode",
-    "TripoImageToModelNode",
-    "TripoMultiviewToModelNode",
-    "TripoTextureNode",
-    "TripoRefineNode",
-    "TripoRigNode",
-    "TripoRetargetNode",
-    "TripoConversionNode",
-    "TripoImportModelNode",
-    "TripoP1TextToModelNode",
-    "TripoP1ImageToModelNode",
-    "TripoP1MultiviewToModelNode",
-    # Veo2 / Veo3 (Google)
-    "VeoVideoGenerationNode",
-    "Veo3VideoGenerationNode",
-    "Veo3FirstLastFrameNode",
+    # Billable cloud API nodes are shared with the policy evaluator.
+    *PAID_NODE_CLASSES,
 ]
 
 _DEFAULT_ALLOWED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".json"]
@@ -307,6 +156,11 @@ class SecuritySettings(BaseModel):
     allowed_media_extensions: list[str] = list(_DEFAULT_ALLOWED_MEDIA_EXTENSIONS)
     allowed_download_domains: list[str] = list(_DEFAULT_ALLOWED_DOWNLOAD_DOMAINS)
     allowed_model_extensions: list[str] = list(_DEFAULT_ALLOWED_MODEL_EXTENSIONS)
+    # Named policy profiles. When omitted, a ``default`` profile is
+    # synthesised from ``mode`` and ``allowed_nodes`` above so existing
+    # configurations keep their behaviour.
+    profiles: dict[str, PolicyProfile] = Field(default_factory=dict)
+    default_profile: str = "default"
 
     @field_validator("max_upload_size_mb")
     @classmethod
@@ -316,6 +170,40 @@ class SecuritySettings(BaseModel):
         if v > 500:
             raise ValueError("max_upload_size_mb must not exceed 500")
         return v
+
+    @model_validator(mode="after")
+    def materialise_profiles(self) -> SecuritySettings:
+        """Fill profile names and synthesise a legacy ``default`` profile."""
+        if not self.profiles:
+            self.profiles = {
+                "default": PolicyProfile(
+                    name="default",
+                    mode=self.mode,
+                    allowed_nodes=list(self.allowed_nodes),
+                    # Legacy security never denied paid nodes on its own; the
+                    # allowlist and inspector decided what ran.
+                    allow_paid_nodes=True,
+                    max_upload_size_mb=self.max_upload_size_mb,
+                )
+            }
+        else:
+            materialised: dict[str, PolicyProfile] = {}
+            for key, profile in self.profiles.items():
+                name = profile.name or key
+                if name != key:
+                    raise ValueError(
+                        f"profile {key!r} declares name {profile.name!r}; "
+                        "the map key and name must match"
+                    )
+                materialised[key] = profile.model_copy(update={"name": name})
+            self.profiles = materialised
+
+        if self.default_profile not in self.profiles:
+            raise ValueError(
+                f"default_profile {self.default_profile!r} is not in profiles: "
+                f"{sorted(self.profiles)}"
+            )
+        return self
 
 
 class ModelSearchSettings(BaseModel):
