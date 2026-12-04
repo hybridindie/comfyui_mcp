@@ -28,6 +28,12 @@ comfyui_create_workflow(template="txt2img",
 txt2vid_wan, controlnet_canny, controlnet_depth, controlnet_openpose,
 ip_adapter, lora_stack, face_restore, flux_txt2img, sdxl_txt2img.
 
+`comfyui_create_workflow` returns **API format**. If you already have a UI
+export, `comfyui_run_workflow`, `comfyui_run_workflow_stream`, and
+`comfyui_validate_workflow` accept it directly: the server converts it with the
+live `object_info` schema. UI subgraph instances and bypassed nodes are rejected
+with a clear error; expand the subgraph or export the API prompt first.
+
 ## 2. Edit by slot address (preferred) or batch operations
 
 List the editable inputs first; every input gets a stable address:

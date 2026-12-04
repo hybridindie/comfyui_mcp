@@ -18,6 +18,7 @@ from comfyui_mcp.security.inspector import WorkflowInspector
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer
 from comfyui_mcp.tools.workflow import register_workflow_tools
+from tests.test_workflow_slots import ui_workflow
 
 
 @pytest.fixture
@@ -150,6 +151,40 @@ class TestValidateWorkflow:
         tools = register_workflow_tools(mcp, client, audit, limiter, inspector, sanitizer)
         wf = json.dumps({"1": {"class_type": "KSampler", "inputs": {}}})
         result = await tools["comfyui_validate_workflow"](workflow=wf)
+        assert result["valid"] is True
+
+    @respx.mock
+    async def test_ui_export_is_converted_and_validated(self, components):
+        client, audit, limiter, inspector, sanitizer = components
+        classes = [
+            "KSampler",
+            "CheckpointLoaderSimple",
+            "EmptyLatentImage",
+            "CLIPTextEncode",
+            "SaveImage",
+        ]
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    class_type: {"display_name": class_type, "input": {"required": {}}}
+                    for class_type in classes
+                },
+            )
+        )
+        respx.get("http://test:8188/models/checkpoints").mock(
+            return_value=httpx.Response(200, json=["sd_xl.safetensors"])
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        mcp = FastMCP("test")
+        tools = register_workflow_tools(mcp, client, audit, limiter, inspector, sanitizer)
+
+        result = await tools["comfyui_validate_workflow"](workflow=json.dumps(ui_workflow()))
+
+        assert result["source_format"] == "ui"
+        assert result["node_count"] == 6
         assert result["valid"] is True
 
     async def test_invalid_json_raises(self, components):

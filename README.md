@@ -385,19 +385,25 @@ read-only; it reports the configured default rather than a session selection.
 | `comfyui_transform_image` | Image-to-image transformation. Params: image (filename), prompt, negative_prompt, strength (0.0-1.0), steps, cfg, model. Input must be uploaded via `comfyui_upload_image` first. |
 | `comfyui_inpaint_image` | Inpaint masked regions of an image. Params: image, mask (filenames), prompt, negative_prompt, strength, steps, cfg, model. Both files must be uploaded first. |
 | `comfyui_upscale_image` | Upscale an image using a model-based upscaler. Params: image (filename), upscale_model (default: RealESRGAN_x4plus.pth). |
-| `comfyui_run_workflow` | Submit arbitrary ComfyUI workflow JSON. Inspected for dangerous nodes before execution. Set `wait=True` to block until complete and return outputs. `partial_execution_targets` (optional node-ID list) re-runs just those nodes, serving the rest from the server's execution cache. |
-| `comfyui_run_workflow_stream` | Submit workflow JSON and capture ComfyUI websocket stream events (`progress`, `executing`, `executed`, etc.) until terminal status, returning events plus final outputs/status. |
+| `comfyui_run_workflow` | Submit a ComfyUI workflow in API format or as a UI export. A UI export is converted to API with the live `object_info` schema before inspection. Set `wait=True` to block until complete and return outputs. `partial_execution_targets` (optional node-ID list) re-runs just those nodes, serving the rest from the server's execution cache. |
+| `comfyui_run_workflow_stream` | Submit a workflow in API format or as a UI export, and capture ComfyUI websocket stream events (`progress`, `executing`, `executed`, etc.) until terminal status, returning events plus final outputs/status. |
 | `comfyui_summarize_workflow` | Summarize a workflow's structure, data flow, models, and parameters. Supports `output_format="text"` (default) or `output_format="mermaid"` for diagram markup. |
 | `comfyui_create_workflow` | Create a workflow from templates including txt2img/img2img/upscale/inpaint, txt2vid_animatediff/txt2vid_wan, controlnet_canny/controlnet_depth/controlnet_openpose, ip_adapter, lora_stack, face_restore, flux_txt2img, and sdxl_txt2img. |
 | `comfyui_modify_workflow` | Apply batch operations (add_node, remove_node, set_input, connect, disconnect) to a workflow. |
 | `comfyui_analyze_workflow` | Return a structured analysis of a workflow as a dict (`node_count`, `class_types`, `flow`, `models`, `parameters`, `pipeline`, `prompt_nodes`, `negative_nodes`). Use this when you want to read fields like `pipeline` programmatically; use `comfyui_summarize_workflow` for a human-readable text or Mermaid rendering. |
-| `comfyui_validate_workflow` | Validate workflow structure, server compatibility, security, and loop integrity (paired Start/End Loops, no escapes, no accumulate-from-body errors — mirrors upstream Core Loops validation). |
+| `comfyui_validate_workflow` | Validate workflow structure, server compatibility, security, and loop integrity. Accepts API format or a UI export (converted first) and returns `source_format`. |
 | `comfyui_list_workflow_slots` | List every editable slot with a stable address. Accepts API-format or UI-export JSON; optional `node` filter (node id, qualified id like `105:11`, or subgraph instance id). Returns `{format, count, slots}` where each slot carries `node_id`, `field`, `path`, `format`, `qualified_id`, `value`, `value_type`, and `is_link`. |
 | `comfyui_set_workflow_slots` | Set slot values by address (`"<node_id>:<field>"` or `"<instance>:<node_id>:<field>"` → value) and return the edited workflow plus a `diff` and a **fresh validation** verdict. Works on a deep copy; link inputs are read-only and unknown addresses raise with the offending address named. |
 | `comfyui_diff_workflows` | Structural diff of two workflows (API format or UI export). Reports `added_nodes`, `removed_nodes`, `changed_inputs`, `changed_links` (normalised link endpoints), and `has_changes`, so a seed change is distinguishable from a rewire. |
 | `comfyui_repair_workflow` | Apply an explicit, allowlisted fix list to an API-format workflow. Supported fix codes: `missing_required_input`, `dangling_link`, `node_replacement`. Returns the repaired copy, `applied`, `unfixable` (with reasons), a structural `diff`, and a **fresh validation** verdict. Never redesigns the graph or guesses at unknown fixes. |
 
 ### Workflow slots, diff, and repair
+
+`comfyui_create_workflow` emits API format. `comfyui_run_workflow`,
+`comfyui_run_workflow_stream`, and `comfyui_validate_workflow` accept either
+API format or a UI export; the UI export is converted with the live
+`object_info` schema. UI subgraph instances and bypassed nodes are rejected
+with a clear error — export the API prompt or expand the subgraph first.
 
 Workflow editing is address-based and reviewable:
 
