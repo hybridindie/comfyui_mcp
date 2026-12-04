@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from comfyui_mcp.policy import PAID_NODE_CLASSES, PolicyProfile
+from comfyui_mcp.targets import TargetConfig, TargetRegistry
 
 _logger = logging.getLogger(__name__)
 
@@ -322,6 +323,48 @@ class Settings(BaseModel):
     model_search: ModelSearchSettings = ModelSearchSettings()
     tools: ToolsSettings = ToolsSettings()
     tasks: TasksSettings = TasksSettings()
+    # Named ComfyUI targets. When omitted, the legacy ``comfyui`` block is
+    # synthesised as the implicit ``default`` target.
+    targets: dict[str, TargetConfig] = Field(default_factory=dict)
+    targets_default: str = "default"
+
+    @model_validator(mode="after")
+    def materialise_targets(self) -> Settings:
+        """Synthesise or validate the target map and its default."""
+        if not self.targets:
+            self.targets = {
+                "default": TargetConfig(
+                    name="default",
+                    url=self.comfyui.url,
+                    tls_verify=self.comfyui.tls_verify,
+                    timeout_connect=self.comfyui.timeout_connect,
+                    timeout_read=self.comfyui.timeout_read,
+                )
+            }
+            self.targets_default = "default"
+        else:
+            materialised: dict[str, TargetConfig] = {}
+            for key, target in self.targets.items():
+                name = target.name or key
+                if name != key:
+                    raise ValueError(
+                        f"target {key!r} declares name {target.name!r}; "
+                        "the map key and name must match"
+                    )
+                materialised[key] = target.model_copy(update={"name": name})
+            self.targets = materialised
+
+            if self.targets_default not in self.targets:
+                raise ValueError(
+                    f"targets_default {self.targets_default!r} is not in targets: "
+                    f"{sorted(self.targets)}"
+                )
+        return self
+
+    @property
+    def target_registry(self) -> TargetRegistry:
+        """The validated registry for the configured targets."""
+        return TargetRegistry(self.targets, self.targets_default)
 
 
 def _apply_env_overrides(data: dict) -> dict:

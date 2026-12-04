@@ -271,3 +271,161 @@ class TestSecurityProfiles:
         settings = load_settings(config_path=example)
 
         assert "default" in settings.security.profiles
+
+    def test_example_config_loads_default_target(self):
+        example = Path(__file__).resolve().parents[1] / "config.example.yaml"
+
+        settings = load_settings(config_path=example)
+
+        assert "default" in settings.targets
+        assert settings.targets_default == "default"
+
+
+class TestLegacyTargetSynthesis:
+    def test_default_settings_synthesise_default_target(self):
+        settings = Settings()
+
+        assert settings.targets_default == "default"
+        assert list(settings.targets) == ["default"]
+        target = settings.targets["default"]
+        assert target.name == "default"
+        assert target.url == settings.comfyui.url
+        assert target.tls_verify == settings.comfyui.tls_verify
+        assert target.timeout_connect == settings.comfyui.timeout_connect
+        assert target.timeout_read == settings.comfyui.timeout_read
+        assert target.policy_profile == "default"
+
+    def test_legacy_yaml_values_reach_default_target(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "comfyui": {
+                        "url": "https://gpu-server:8188",
+                        "tls_verify": False,
+                        "timeout_connect": 5,
+                        "timeout_read": 120,
+                    }
+                }
+            )
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        target = settings.targets["default"]
+        assert target.url == "https://gpu-server:8188"
+        assert target.tls_verify is False
+        assert target.timeout_connect == 5
+        assert target.timeout_read == 120
+        assert settings.target_registry.default.url == "https://gpu-server:8188"
+
+    def test_env_url_overrides_default_target(self, tmp_path, monkeypatch):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(yaml.dump({"comfyui": {"url": "http://file-server:8188"}}))
+        monkeypatch.setenv("COMFYUI_URL", "https://env-server:8188")
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.comfyui.url == "https://env-server:8188"
+        assert settings.targets["default"].url == "https://env-server:8188"
+
+
+class TestMultiTargetSettings:
+    def test_multiple_targets_load(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets_default": "render",
+                    "targets": {
+                        "local": {
+                            "url": "http://127.0.0.1:8188",
+                        },
+                        "render": {
+                            "url": "https://render.example.com",
+                            "tls_verify": False,
+                            "timeout_read": 600,
+                            "policy_profile": "strict",
+                            "auth": {"type": "bearer", "token": "render-token"},
+                        },
+                    },
+                }
+            )
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.targets_default == "render"
+        assert settings.target_registry.names() == ["local", "render"]
+        assert settings.targets["local"].policy_profile == "default"
+        render = settings.targets["render"]
+        assert render.policy_profile == "strict"
+        assert render.auth.type == "bearer"
+        assert "render-token" not in repr(settings.target_registry.public_view())
+
+    def test_explicit_targets_override_legacy_comfyui_block(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "comfyui": {"url": "http://legacy:8188"},
+                    "targets": {
+                        "default": {"url": "http://explicit:8188"},
+                    },
+                }
+            )
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.targets["default"].url == "http://explicit:8188"
+
+    def test_unknown_default_target_is_rejected(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets_default": "missing",
+                    "targets": {"local": {"url": "http://127.0.0.1:8188"}},
+                }
+            )
+        )
+
+        with pytest.raises(ValueError, match="targets_default 'missing'"):
+            load_settings(config_path=config_file)
+
+    def test_basic_auth_without_username_is_rejected(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets": {
+                        "default": {
+                            "url": "https://secure.example.com",
+                            "auth": {"type": "basic", "password": "secret"},
+                        }
+                    },
+                }
+            )
+        )
+
+        with pytest.raises(ValueError, match="username"):
+            load_settings(config_path=config_file)
+
+    def test_target_name_must_match_map_key(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets": {
+                        "default": {
+                            "name": "other",
+                            "url": "http://127.0.0.1:8188",
+                        }
+                    },
+                }
+            )
+        )
+
+        with pytest.raises(ValueError, match="must match"):
+            load_settings(config_path=config_file)

@@ -4,6 +4,33 @@ comfyui:
   # Useful when ComfyUI is only reachable internally, such as behind k3s ingress.
   external_url: ""
 
+# Named ComfyUI targets (optional). When this block is omitted or empty, an
+# implicit `default` target is synthesised from the `comfyui` block above, so
+# legacy single-URL configurations keep working unchanged. When targets are
+# present, `targets_default` must name one of them.
+targets_default: "default"
+targets:
+  default:
+    url: "http://comfyui:8188"
+    tls_verify: true
+    timeout_connect: 30
+    timeout_read: 300
+    # Policy profile bound to this target (see security.profiles).
+    policy_profile: "default"
+    auth:
+      type: "none"
+  # Example authenticated target. Credentials are never exposed through
+  # comfyui_list_targets or resources.
+  # render:
+  #   url: "https://render.example.com"
+  #   tls_verify: true
+  #   timeout_connect: 30
+  #   timeout_read: 600
+  #   policy_profile: "default"
+  #   auth:
+  #     type: "bearer"
+  #     token: "REPLACE_ME"
+
 model_search:
   # Optional: needed for gated/private HuggingFace models and higher API limits.
   # Env override: COMFYUI_HUGGINGFACE_TOKEN
