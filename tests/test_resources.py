@@ -10,10 +10,14 @@ import respx
 from fastmcp import FastMCP
 
 from comfyui_mcp.audit import AuditLogger
-from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.client import ComfyUIClient, TargetClientPool
+from comfyui_mcp.dependencies import configure_dependencies, reset_dependencies
 from comfyui_mcp.resources import register_resources
+from comfyui_mcp.security.inspector import WorkflowInspector
+from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer, PathValidationError
+from comfyui_mcp.targets import TargetAuth, TargetConfig, TargetRegistry
 
 _ALLOWED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".safetensors"]
 
@@ -149,6 +153,67 @@ class TestSystemResource:
         assert "system" not in data
 
 
+class TestTargetsResource:
+    async def test_targets_resource_lists_public_inventory_without_probing(self, components):
+        client, audit, limiter, sanitizer = components
+        registry = TargetRegistry(
+            {
+                "default": TargetConfig(name="default", url="http://default:8188"),
+                "staging": TargetConfig(
+                    name="staging",
+                    url="http://staging:8188",
+                    auth=TargetAuth(type="bearer", token="staging-secret"),
+                    policy_profile="strict",
+                ),
+                "production": TargetConfig(
+                    name="production",
+                    url="http://production:8188",
+                    auth=TargetAuth(type="basic", username="alice", password="prod-secret"),
+                    tls_verify=False,
+                ),
+            }
+        )
+        pool = TargetClientPool(registry)
+        configure_dependencies(
+            client=client,
+            audit=audit,
+            inspector=WorkflowInspector(mode="audit", dangerous_nodes=[], allowed_nodes=[]),
+            sanitizer=sanitizer,
+            model_checker=ModelChecker(),
+            read_limiter=limiter,
+            workflow_limiter=limiter,
+            generation_limiter=limiter,
+            file_limiter=limiter,
+            client_pool=pool,
+        )
+        try:
+            mcp = FastMCP("test")
+            fns = register_resources(mcp, client, audit, limiter, sanitizer)
+            result = await fns["comfyui_targets"]()
+            # Browsing the resource never creates (or probes) a target client.
+            assert pool.names() == []
+        finally:
+            reset_dependencies()
+
+        import json
+
+        data = json.loads(result)
+        assert data["selected"] == "default"
+        assert data["default"] == "default"
+        assert [t["name"] for t in data["targets"]] == ["default", "staging", "production"]
+
+        by_name = {t["name"]: t for t in data["targets"]}
+        assert by_name["default"]["selected"] is True
+        assert by_name["staging"]["selected"] is False
+        assert by_name["staging"]["policy_profile"] == "strict"
+        assert by_name["production"]["tls_verify"] is False
+        assert by_name["staging"]["has_credentials"] is True
+        assert all("health" not in target for target in data["targets"])
+
+        for secret in ("staging-secret", "alice", "prod-secret", "password", "username", "token"):
+            assert secret not in result
+
+
 class TestRegistration:
     async def test_register_resources_returns_callable_dict(self, components):
         client, audit, limiter, sanitizer = components
@@ -159,6 +224,7 @@ class TestRegistration:
         assert "comfyui_installed_nodes" in fns
         assert "comfyui_queue_state" in fns
         assert "comfyui_system_info" in fns
+        assert "comfyui_targets" in fns
 
 
 class TestOutputsResource:
