@@ -269,6 +269,31 @@ class TestInputs:
         assert diff["changed_inputs"][0]["old"] == 1
         assert diff["changed_inputs"][0]["new"] is True
 
+    def test_nested_boolean_is_not_equal_to_integer(self):
+        left = {"1": {"class_type": "Toggle", "inputs": {"on": [1]}}}
+        right = {"1": {"class_type": "Toggle", "inputs": {"on": [True]}}}
+
+        diff = diff_workflows(left, right)
+
+        assert len(diff["changed_inputs"]) == 1
+        assert diff["changed_inputs"][0]["old"] == [1]
+        assert diff["changed_inputs"][0]["new"] == [True]
+
+    def test_nested_list_and_dict_payload_changes_are_detected(self):
+        left = {"1": {"class_type": "Payload", "inputs": {"data": {"a": [1, {"b": 2}]}}}}
+        right = {"1": {"class_type": "Payload", "inputs": {"data": {"a": [1, {"b": 3}]}}}}
+
+        diff = diff_workflows(left, right)
+
+        assert len(diff["changed_inputs"]) == 1
+        assert diff["changed_inputs"][0]["field"] == "data"
+
+    def test_equal_nested_payloads_are_not_a_change(self):
+        left = {"1": {"class_type": "Payload", "inputs": {"data": {"a": [1, {"b": 2}]}}}}
+        right = copy.deepcopy(left)
+
+        assert diff_workflows(left, right)["has_changes"] is False
+
 
 class TestLinks:
     def test_changed_link_source_is_reported_by_node_id(self):
@@ -343,6 +368,48 @@ class TestLinks:
         assert change["field"] == "positive"
         assert change["old_link"] == {"node_id": "6", "slot": 0}
         assert change["new_link"] == {"node_id": "7", "slot": 0}
+
+    def test_distinct_malformed_ui_links_are_reported(self):
+        def workflow_with(link_value):
+            return {
+                "nodes": [
+                    {
+                        "id": 1,
+                        "type": "Note",
+                        "inputs": [{"name": "text", "type": "*", "link": link_value}],
+                        "widgets_values": [],
+                    }
+                ],
+                "links": [],
+            }
+
+        left = workflow_with("malformed-a")
+        right = workflow_with("malformed-b")
+
+        diff = diff_workflows(left, right)
+
+        (change,) = diff["changed_links"]
+        assert change["old_link"] == {"node_id": None, "slot": None, "raw": "malformed-a"}
+        assert change["new_link"] == {"node_id": None, "slot": None, "raw": "malformed-b"}
+
+    def test_same_malformed_ui_link_is_not_a_change(self):
+        def workflow_with(link_value):
+            return {
+                "nodes": [
+                    {
+                        "id": 1,
+                        "type": "Note",
+                        "inputs": [{"name": "text", "type": "*", "link": link_value}],
+                        "widgets_values": [],
+                    }
+                ],
+                "links": [],
+            }
+
+        left = workflow_with("malformed-a")
+        right = workflow_with("malformed-a")
+
+        assert diff_workflows(left, right)["has_changes"] is False
 
 
 class TestUiWidgets:
