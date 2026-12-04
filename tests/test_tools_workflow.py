@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import inspect
 import json
 
 import httpx
@@ -9,6 +11,7 @@ import pytest
 import respx
 from fastmcp import FastMCP
 
+import comfyui_mcp.tools.workflow as workflow_tools
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
 from comfyui_mcp.security.inspector import WorkflowInspector
@@ -305,3 +308,415 @@ class TestCreateWorkflowParamsDefault:
         tools = register_workflow_tools(mcp, client, audit, limiter, inspector, sanitizer)
         with pytest.raises(ValueError, match="Invalid JSON params"):
             await tools["comfyui_create_workflow"](template="txt2img", params="not json")
+
+
+# ---------------------------------------------------------------------------
+# Slot, diff, and repair tools
+# ---------------------------------------------------------------------------
+
+API_WORKFLOW = {
+    "1": {
+        "class_type": "KSampler",
+        "inputs": {"steps": 20, "cfg": 7.5, "seed": 42, "latent_image": ["2", 0]},
+    },
+    "2": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512}},
+}
+
+UI_WORKFLOW = {
+    "nodes": [
+        {
+            "id": 1,
+            "type": "KSampler",
+            "inputs": [{"name": "latent_image", "link": 3}],
+            "widgets_values": [20, 7.5],
+        }
+    ],
+    "links": [[3, 2, 0, 1, 0, "LATENT"]],
+}
+
+
+def _register(components, *, workflow_limiter=None):
+    client, audit, limiter, inspector, sanitizer = components
+    mcp = FastMCP("test")
+    return register_workflow_tools(
+        mcp,
+        client,
+        audit,
+        limiter,
+        inspector,
+        sanitizer,
+        workflow_limiter=workflow_limiter,
+    )
+
+
+class _RecordingLimiter:
+    """Stand-in limiter that records which tool names it was asked to admit."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def check(self, tool_name: str) -> None:
+        self.calls.append(tool_name)
+
+
+class TestListWorkflowSlots:
+    async def test_api_workflow_returns_addresses_values_and_types(self, components):
+        tools = _register(components)
+        result = await tools["comfyui_list_workflow_slots"](workflow=json.dumps(API_WORKFLOW))
+
+        assert result["format"] == "api"
+        assert result["count"] == len(result["slots"])
+        assert result["count"] == 6
+
+        steps = next(s for s in result["slots"] if s["node_id"] == "1" and s["field"] == "steps")
+        assert steps["value"] == 20
+        assert steps["value_type"] == "integer"
+        assert steps["class_type"] == "KSampler"
+        assert steps["address"]["node_id"] == "1"
+        assert steps["address"]["field"] == "steps"
+        assert steps["address"]["qualified_id"] == "1"
+        assert steps["address"]["format"] == "api"
+
+        link = next(
+            s for s in result["slots"] if s["node_id"] == "1" and s["field"] == "latent_image"
+        )
+        assert link["is_link"] is True
+        assert link["value_type"] == "link"
+        assert link["value"] == ["2", 0]
+
+    async def test_ui_export_returns_widgets_and_links(self, components):
+        tools = _register(components)
+        result = await tools["comfyui_list_workflow_slots"](workflow=json.dumps(UI_WORKFLOW))
+
+        assert result["format"] == "ui"
+        fields = {(s["node_id"], s["field"]): s for s in result["slots"]}
+        assert fields[("1", "widgets_values.0")]["value"] == 20
+        assert fields[("1", "widgets_values.0")]["value_type"] == "integer"
+        assert fields[("1", "widgets_values.1")]["value"] == 7.5
+        assert fields[("1", "widgets_values.1")]["value_type"] == "number"
+        assert fields[("1", "latent_image")]["is_link"] is True
+        assert fields[("1", "latent_image")]["value"] == 3
+        assert fields[("1", "latent_image")]["address"]["format"] == "ui"
+
+    async def test_node_filter_narrows_to_one_node(self, components):
+        tools = _register(components)
+        result = await tools["comfyui_list_workflow_slots"](
+            workflow=json.dumps(API_WORKFLOW), node="2"
+        )
+        assert result["count"] == 2
+        assert {s["node_id"] for s in result["slots"]} == {"2"}
+
+    async def test_invalid_json_raises(self, components):
+        tools = _register(components)
+        with pytest.raises(ValueError, match="Invalid JSON workflow"):
+            await tools["comfyui_list_workflow_slots"](workflow="not json")
+
+
+class TestSetWorkflowSlots:
+    @respx.mock
+    async def test_object_overrides_return_workflow_diff_and_validation(self, components):
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "KSampler": {"display_name": "KSampler", "input": {"required": {}}},
+                    "EmptyLatentImage": {"input": {"required": {}}},
+                },
+            )
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        tools = _register(components)
+
+        result = await tools["comfyui_set_workflow_slots"](
+            workflow=json.dumps(API_WORKFLOW),
+            overrides=json.dumps({"1:steps": 50, "2:width": 768}),
+        )
+
+        assert result["workflow"]["1"]["inputs"]["steps"] == 50
+        assert result["workflow"]["2"]["inputs"]["width"] == 768
+        assert result["diff"]["count"] == 2
+        changed = {c["address"].field: c for c in result["diff"]["changes"]}
+        assert changed["steps"]["old"] == 20
+        assert changed["steps"]["new"] == 50
+        assert changed["width"]["old"] == 512
+        assert changed["width"]["new"] == 768
+        assert result["validation"]["valid"] is True
+        assert result["validation"]["node_count"] == 2
+
+    async def test_array_overrides_are_accepted(self, components):
+        tools = _register(components)
+        overrides = json.dumps([{"address": {"node_id": "1", "field": "cfg"}, "value": 9.0}])
+        result = await tools["comfyui_set_workflow_slots"](
+            workflow=json.dumps(API_WORKFLOW), overrides=overrides
+        )
+        assert result["workflow"]["1"]["inputs"]["cfg"] == 9.0
+
+    @respx.mock
+    async def test_invalid_address_errors_by_name_without_mutating_input(self, components):
+        respx.get("http://test:8188/object_info").mock(return_value=httpx.Response(200, json={}))
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        tools = _register(components)
+        wf_json = json.dumps(API_WORKFLOW)
+        before = json.loads(wf_json)
+
+        with pytest.raises(ValueError, match="1:no_such_field"):
+            await tools["comfyui_set_workflow_slots"](
+                workflow=wf_json,
+                overrides=json.dumps({"1:steps": 30, "1:no_such_field": 1}),
+            )
+
+        # The JSON argument the caller passed is untouched, and no partial
+        # result was returned for the valid first override.
+        assert json.loads(wf_json) == before
+
+    async def test_invalid_overrides_json_raises(self, components):
+        tools = _register(components)
+        with pytest.raises(ValueError, match="Invalid JSON overrides"):
+            await tools["comfyui_set_workflow_slots"](
+                workflow=json.dumps(API_WORKFLOW), overrides="not json"
+            )
+
+
+class TestDiffWorkflows:
+    async def test_returns_structural_diff(self, components):
+        tools = _register(components)
+        right = copy.deepcopy(API_WORKFLOW)
+        right["1"]["inputs"]["steps"] = 30
+        del right["2"]
+        right["3"] = {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}
+
+        result = await tools["comfyui_diff_workflows"](
+            left=json.dumps(API_WORKFLOW), right=json.dumps(right)
+        )
+
+        assert result["has_changes"] is True
+        assert [n["node_id"] for n in result["removed_nodes"]] == ["2"]
+        assert [n["node_id"] for n in result["added_nodes"]] == ["3"]
+        changed = {(c["node_id"], c["field"]): c for c in result["changed_inputs"]}
+        assert changed[("1", "steps")]["old"] == 20
+        assert changed[("1", "steps")]["new"] == 30
+
+    async def test_identical_workflows_report_no_changes(self, components):
+        tools = _register(components)
+        result = await tools["comfyui_diff_workflows"](
+            left=json.dumps(API_WORKFLOW), right=json.dumps(API_WORKFLOW)
+        )
+        assert result["has_changes"] is False
+        assert result["changed_inputs"] == []
+        assert result["changed_links"] == []
+
+    async def test_invalid_json_raises(self, components):
+        tools = _register(components)
+        with pytest.raises(ValueError, match="Invalid JSON right workflow"):
+            await tools["comfyui_diff_workflows"](left=json.dumps(API_WORKFLOW), right="not json")
+
+
+class TestRepairWorkflow:
+    @respx.mock
+    async def test_applies_allowed_fix_and_returns_fresh_validation(self, components):
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "KSampler": {
+                        "display_name": "KSampler",
+                        "input": {"required": {"steps": ["INT", {"default": 20}]}},
+                    }
+                },
+            )
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        tools = _register(components)
+        workflow = {"1": {"class_type": "KSampler", "inputs": {}}}
+
+        result = await tools["comfyui_repair_workflow"](
+            workflow=json.dumps(workflow),
+            validation=json.dumps({"valid": False, "errors": ["missing steps"]}),
+            fixes=json.dumps(
+                [{"code": "missing_required_input", "node_id": "1", "field": "steps"}]
+            ),
+        )
+
+        assert result["workflow"]["1"]["inputs"]["steps"] == 20
+        assert [f["code"] for f in result["applied"]] == ["missing_required_input"]
+        assert result["unfixable"] == []
+        assert any(
+            c["node_id"] == "1" and c["field"] == "steps" for c in result["diff"]["changed_inputs"]
+        )
+        assert result["validation"]["node_count"] == 1
+        assert result["validation"]["valid"] is True
+
+    @respx.mock
+    async def test_unknown_fix_is_reported_unfixable(self, components):
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "KSampler": {"display_name": "KSampler", "input": {"required": {}}},
+                },
+            )
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        tools = _register(components)
+        workflow = {"1": {"class_type": "KSampler", "inputs": {"steps": 20}}}
+
+        result = await tools["comfyui_repair_workflow"](
+            workflow=json.dumps(workflow),
+            validation=json.dumps({"valid": True, "errors": []}),
+            fixes=json.dumps([{"code": "delete_everything", "node_id": "1"}]),
+        )
+
+        assert result["applied"] == []
+        assert result["unfixable"][0]["code"] == "delete_everything"
+        assert "unknown fix code" in result["unfixable"][0]["reason"]
+
+    async def test_invalid_fixes_json_raises(self, components):
+        tools = _register(components)
+        with pytest.raises(ValueError, match="Invalid JSON fixes"):
+            await tools["comfyui_repair_workflow"](
+                workflow=json.dumps(API_WORKFLOW),
+                validation=json.dumps({"valid": True}),
+                fixes="not json",
+            )
+
+
+class TestWorkflowToolGuards:
+    async def test_list_rejects_oversized_workflow(self, components, monkeypatch):
+        monkeypatch.setattr(workflow_tools, "_MAX_WORKFLOW_JSON_BYTES", 10)
+        tools = _register(components)
+        with pytest.raises(ValueError, match="exceeds maximum size"):
+            await tools["comfyui_list_workflow_slots"](workflow=json.dumps(API_WORKFLOW))
+
+    async def test_set_rejects_oversized_overrides(self, components, monkeypatch):
+        monkeypatch.setattr(workflow_tools, "_MAX_WORKFLOW_JSON_BYTES", 10)
+        tools = _register(components)
+        with pytest.raises(ValueError, match="exceeds maximum size"):
+            await tools["comfyui_set_workflow_slots"](
+                workflow=json.dumps(API_WORKFLOW), overrides=json.dumps({"1:steps": 50})
+            )
+
+    async def test_diff_rejects_oversized_right(self, components, monkeypatch):
+        monkeypatch.setattr(workflow_tools, "_MAX_WORKFLOW_JSON_BYTES", 10)
+        tools = _register(components)
+        with pytest.raises(ValueError, match="exceeds maximum size"):
+            await tools["comfyui_diff_workflows"](left="{}", right=json.dumps(API_WORKFLOW))
+
+    async def test_repair_rejects_oversized_fixes(self, components, monkeypatch):
+        monkeypatch.setattr(workflow_tools, "_MAX_WORKFLOW_JSON_BYTES", 10)
+        tools = _register(components)
+        with pytest.raises(ValueError, match="exceeds maximum size"):
+            await tools["comfyui_repair_workflow"](
+                workflow="{}",
+                validation="{}",
+                fixes=json.dumps([{"code": "missing_required_input"}]),
+            )
+
+    @respx.mock
+    async def test_each_tool_writes_an_audit_entry(self, components):
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "KSampler": {"display_name": "KSampler", "input": {"required": {}}},
+                    "EmptyLatentImage": {"input": {"required": {}}},
+                },
+            )
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        audit = components[1]
+        tools = _register(components)
+
+        await tools["comfyui_list_workflow_slots"](workflow=json.dumps(API_WORKFLOW))
+        await tools["comfyui_diff_workflows"](
+            left=json.dumps(API_WORKFLOW), right=json.dumps(API_WORKFLOW)
+        )
+        await tools["comfyui_set_workflow_slots"](
+            workflow=json.dumps(API_WORKFLOW), overrides=json.dumps({"1:steps": 50})
+        )
+        await tools["comfyui_repair_workflow"](
+            workflow=json.dumps(API_WORKFLOW),
+            validation=json.dumps({"valid": True, "errors": []}),
+            fixes=json.dumps([]),
+        )
+
+        entries = [json.loads(line) for line in audit._audit_file.read_text().strip().split("\n")]
+        logged = {e["tool"] for e in entries}
+        assert {
+            "list_workflow_slots",
+            "diff_workflows",
+            "set_workflow_slots",
+            "repair_workflow",
+        } <= logged
+
+    @respx.mock
+    async def test_read_tools_use_read_limiter_and_mutations_use_workflow_limiter(self, components):
+        respx.get("http://test:8188/object_info").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "KSampler": {"display_name": "KSampler", "input": {"required": {}}},
+                    "EmptyLatentImage": {"input": {"required": {}}},
+                },
+            )
+        )
+        respx.get("http://test:8188/node_replacements").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        client, audit, _unused, inspector, sanitizer = components
+        read = _RecordingLimiter()
+        workflow = _RecordingLimiter()
+        mcp = FastMCP("test")
+        tools = register_workflow_tools(
+            mcp,
+            client,
+            audit,
+            read,
+            inspector,
+            sanitizer,
+            workflow_limiter=workflow,
+        )
+
+        await tools["comfyui_list_workflow_slots"](workflow=json.dumps(API_WORKFLOW))
+        await tools["comfyui_diff_workflows"](
+            left=json.dumps(API_WORKFLOW), right=json.dumps(API_WORKFLOW)
+        )
+        assert read.calls == ["list_workflow_slots", "diff_workflows"]
+        assert workflow.calls == []
+
+        await tools["comfyui_set_workflow_slots"](
+            workflow=json.dumps(API_WORKFLOW), overrides=json.dumps({"1:steps": 50})
+        )
+        await tools["comfyui_repair_workflow"](
+            workflow=json.dumps(API_WORKFLOW),
+            validation=json.dumps({"valid": True, "errors": []}),
+            fixes=json.dumps([]),
+        )
+        assert workflow.calls == ["set_workflow_slots", "repair_workflow"]
+
+    async def test_tools_do_not_duplicate_modify_workflow(self, components):
+        tools = _register(components)
+        new_tools = [
+            "comfyui_list_workflow_slots",
+            "comfyui_set_workflow_slots",
+            "comfyui_diff_workflows",
+            "comfyui_repair_workflow",
+        ]
+        for name in new_tools:
+            assert name in tools
+            assert tools[name] is not tools["comfyui_modify_workflow"]
+
+        # The slot/edit tools take addresses, not a node-operation array.
+        assert "overrides" in inspect.signature(tools["comfyui_set_workflow_slots"]).parameters
+        assert "operations" not in inspect.signature(tools["comfyui_set_workflow_slots"]).parameters
+        assert "left" in inspect.signature(tools["comfyui_diff_workflows"]).parameters
+        assert "fixes" in inspect.signature(tools["comfyui_repair_workflow"]).parameters
