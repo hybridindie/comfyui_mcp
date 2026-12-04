@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -14,6 +15,12 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from comfyui_mcp.approvals import (
+    DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+    ApprovalExpiredError,
+    ApprovalStore,
+    UnknownApprovalError,
+)
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
 from comfyui_mcp.policy import PolicyEngine
@@ -164,6 +171,8 @@ async def _submit_workflow(
     partial_execution_targets: list[str] | None = None,
     policy_engine: PolicyEngine | None = None,
     policy_arguments: dict[str, Any] | None = None,
+    approval_store: ApprovalStore | None = None,
+    approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Inspect, submit, and optionally wait for a workflow.
 
@@ -254,8 +263,110 @@ async def _submit_workflow(
             raise ToolError(
                 f"Workflow denied by policy profile {decision.profile!r}: {decision.rule}"
             )
-        # require_approval: the decision is recorded here; S3 owns the pending
-        # execution that follows approval.
+        if decision.decision == "require_approval":
+            # Policy approval gate: the agent cannot resolve this itself. Create
+            # a bounded pending approval, ask the human through the same
+            # elicitation channel the inspector gate uses, and let the
+            # submission proceed only on an explicit in-time approval. Denial,
+            # expiry, or a client that cannot elicit all fail closed before
+            # POST /prompt.
+            store = approval_store if approval_store is not None else ApprovalStore()
+            approval = store.create(
+                profile=decision.profile,
+                tool=tool_name,
+                ttl_seconds=approval_timeout,
+            )
+            await audit.async_log(
+                tool=tool_name,
+                action="approval_requested",
+                extra={
+                    **approval.to_dict(),
+                    "rule": decision.rule,
+                    "warnings": list(decision.warnings),
+                },
+            )
+            elicit = getattr(ctx, "elicit", None) if ctx is not None else None
+            if not callable(elicit):
+                await audit.async_log(
+                    tool=tool_name,
+                    action="approval_unavailable",
+                    extra=approval.to_dict(),
+                )
+                raise ToolError(
+                    f"Workflow requires human approval by profile "
+                    f"{decision.profile!r} ({decision.rule}), but this client "
+                    f"cannot elicit a human decision. Nothing was submitted. "
+                    f"Pending approval id {approval.approval_id} was not approved; "
+                    f"ask the operator to approve from a client that supports "
+                    f"elicitation and resubmit."
+                )
+            try:
+                elicit_result = await asyncio.wait_for(
+                    elicit(
+                        message=(
+                            f"Workflow submission for {tool_name} requires approval "
+                            f"by policy profile {decision.profile!r} "
+                            f"({decision.rule}). Approve this run?"
+                        ),
+                        response_type=bool,
+                    ),
+                    timeout=approval_timeout,
+                )
+            except TimeoutError:
+                store.force_expire(approval.approval_id)
+                await audit.async_log(
+                    tool=tool_name,
+                    action="approval_expired",
+                    extra={
+                        **approval.to_dict(),
+                        "reason": "timeout",
+                        "rule": decision.rule,
+                    },
+                )
+                raise ToolError(
+                    f"Workflow blocked — approval id {approval.approval_id} "
+                    f"expired before a human responded. Nothing was submitted."
+                ) from None
+            action = getattr(elicit_result, "action", None)
+            accepted = action == "accept"
+            data = getattr(elicit_result, "data", None) if accepted else None
+            if not (accepted and data is True):
+                store.resolve(approval.approval_id, approved=False)
+                await audit.async_log(
+                    tool=tool_name,
+                    action="approval_denied",
+                    extra={
+                        **approval.to_dict(),
+                        "reason": action or "no_explicit_approval",
+                        "rule": decision.rule,
+                    },
+                )
+                raise ToolError(
+                    f"Workflow blocked — approval id {approval.approval_id} was "
+                    f"not approved (profile {decision.profile!r}, {decision.rule}). "
+                    f"Nothing was submitted."
+                )
+            try:
+                store.resolve(approval.approval_id, approved=True)
+            except (ApprovalExpiredError, UnknownApprovalError):
+                await audit.async_log(
+                    tool=tool_name,
+                    action="approval_expired",
+                    extra={
+                        **approval.to_dict(),
+                        "reason": "expired",
+                        "rule": decision.rule,
+                    },
+                )
+                raise ToolError(
+                    f"Workflow blocked — approval id {approval.approval_id} "
+                    f"expired before it could be applied. Nothing was submitted."
+                ) from None
+            await audit.async_log(
+                tool=tool_name,
+                action="approval_granted",
+                extra={**approval.to_dict(), "rule": decision.rule},
+            )
 
     # Elicitation gate (Phase 5): in enforce mode with warnings, ask the user
     # to confirm before submitting. Only fires when ctx is provided (a live
@@ -659,9 +770,14 @@ def register_generation_tools(
     model_checker: ModelChecker | None = None,
     sanitizer: PathSanitizer,
     policy_engine: PolicyEngine | None = None,
+    approval_store: ApprovalStore | None = None,
+    approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Register generation tools."""
     tool_fns: dict[str, Any] = {}
+    # One store per server instance so pending approvals are bounded and
+    # measurable across calls; tests may inject their own store/clock.
+    store = approval_store if approval_store is not None else ApprovalStore()
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -720,6 +836,8 @@ def register_generation_tools(
             ctx=ctx,
             partial_execution_targets=partial_execution_targets,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={"workflow": wf},
         )
 
@@ -782,6 +900,8 @@ def register_generation_tools(
             ctx=ctx,
             partial_execution_targets=partial_execution_targets,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={"workflow": wf},
         )
 
@@ -836,6 +956,8 @@ def register_generation_tools(
             inspect_extra={"prompt": prompt, "width": width, "height": height},
             ctx=ctx,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={
                 "prompt": prompt,
                 "negative_prompt": negative_prompt,
@@ -1095,6 +1217,8 @@ def register_generation_tools(
             inspect_extra={"image": clean_image, "prompt": prompt, "strength": strength},
             ctx=ctx,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={
                 "image": clean_image,
                 "prompt": prompt,
@@ -1168,6 +1292,8 @@ def register_generation_tools(
             inspect_extra={"image": clean_image, "mask": clean_mask, "prompt": prompt},
             ctx=ctx,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={
                 "image": clean_image,
                 "mask": clean_mask,
@@ -1225,6 +1351,8 @@ def register_generation_tools(
             inspect_extra={"image": clean_image, "upscale_model": upscale_model},
             ctx=ctx,
             policy_engine=policy_engine,
+            approval_store=store,
+            approval_timeout=approval_timeout,
             policy_arguments={"image": clean_image, "upscale_model": upscale_model},
         )
 

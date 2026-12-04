@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 from fastmcp import FastMCP
 
+from comfyui_mcp.approvals import ApprovalStore
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
 from comfyui_mcp.config import ModelSearchSettings, Settings, load_settings
@@ -36,6 +37,7 @@ from comfyui_mcp.tools.generation import register_generation_tools
 from comfyui_mcp.tools.jobs import register_job_tools
 from comfyui_mcp.tools.models import register_model_tools
 from comfyui_mcp.tools.nodes import register_node_tools
+from comfyui_mcp.tools.policy import register_policy_tools
 from comfyui_mcp.tools.settings import register_settings_tools
 from comfyui_mcp.tools.workflow import register_workflow_tools
 
@@ -254,6 +256,7 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "get_model_presets": "read",
     "get_prompting_guide": "read",
     "get_history": "read",
+    "list_policy_decisions": "read",
     "create_workflow": "read",
     "modify_workflow": "read",
     "analyze_workflow": "read",
@@ -279,6 +282,7 @@ def _register_all_tools(
     search_http: httpx.AsyncClient,
     node_manager: ComfyUIManagerDetector,
     policy_engine: PolicyEngine | None = None,
+    audit_path: Path | None = None,
 ) -> None:
     """Register all MCP tool groups with their dependencies."""
     register_discovery_tools(server, client, audit, rate_limiters["read"], sanitizer, node_auditor)
@@ -313,7 +317,9 @@ def _register_all_tools(
         model_checker=model_checker,
         sanitizer=sanitizer,
         policy_engine=policy_engine,
+        approval_store=ApprovalStore(),
     )
+    register_policy_tools(server, audit, audit_path=audit_path)
     register_workflow_tools(server, client, audit, rate_limiters["read"], inspector, sanitizer)
     register_model_tools(
         mcp=server,
@@ -457,6 +463,7 @@ def _build_server(
         search_http=search_http,
         node_manager=node_manager,
         policy_engine=policy_engine,
+        audit_path=Path(settings.logging.audit_file).expanduser(),
     )
 
     _apply_tool_profile(server, settings.tools.profile)
