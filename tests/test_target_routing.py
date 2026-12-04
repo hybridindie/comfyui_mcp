@@ -485,17 +485,21 @@ class TestTargetPolicyProfile:
 
 
 class TestLegacyDefaultProfile:
+    @pytest.mark.parametrize("env_override", [False, True])
     async def test_legacy_default_profile_applies_without_explicit_target_profile(
-        self, tmp_path, rate_limiters, monkeypatch
+        self, tmp_path, rate_limiters, monkeypatch, env_override
     ):
         """``security.default_profile`` must not be downgraded by a synthesised target.
 
         A legacy single-target config has no ``targets`` block, so the
         implicit target never explicitly sets ``policy_profile``. The
         middleware must fall back to the configured strict profile rather than
-        the target model's ``"default"`` default.
+        the target model's ``"default"`` default. The env-override case
+        re-validates the target and must preserve the original explicitness.
         """
         monkeypatch.setattr(target_router_mod, "_http_session_id", lambda: None)
+        if env_override:
+            monkeypatch.setenv("COMFYUI_URL", "http://example.test:8188")
 
         settings = Settings(
             security={
@@ -512,6 +516,8 @@ class TestLegacyDefaultProfile:
         )
         target = settings.target_registry.default
         assert "policy_profile" not in target.model_fields_set
+        if env_override:
+            assert target.url == "http://example.test:8188"
 
         router = TargetRouter(settings.target_registry)
         engine = PolicyEngine(
