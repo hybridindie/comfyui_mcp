@@ -249,7 +249,7 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "get_model_presets": "read",
     "get_prompting_guide": "read",
     "get_history": "read",
-    "comfyui_select_target": "read",
+    "select_target": "read",
     "list_policy_decisions": "read",
     "create_workflow": "read",
     "modify_workflow": "read",
