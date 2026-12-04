@@ -1653,10 +1653,14 @@ class TestPolicyEnforcement:
         assert records[0]["extra"]["rule"] == "paid_node:OpenAIDalle2"
 
     @respx.mock
-    async def test_require_approval_is_recorded(self, tmp_path, components):
+    async def test_require_approval_fails_closed_without_ctx(self, tmp_path, components):
+        """AC2: no elicitation channel means no submission, and the error names
+        the pending approval id so the operator can act on it."""
+        from fastmcp.exceptions import ToolError
+
         client, audit, limiter, inspector, sanitizer = components
         respx.post("http://test:8188/prompt").mock(
-            return_value=httpx.Response(200, json={"prompt_id": "approval-001"})
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
         )
         engine = self._engine(approval=["KSampler"])
         mcp = FastMCP("test")
@@ -1669,10 +1673,177 @@ class TestPolicyEnforcement:
             sanitizer=sanitizer,
             policy_engine=engine,
         )
-        await tools["comfyui_generate_image"](prompt="a cat")
-        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
-        assert records[0]["extra"]["decision"] == "require_approval"
-        assert records[0]["extra"]["rule"] == "require_approval_node:KSampler"
+
+        with pytest.raises(ToolError, match="requires human approval") as excinfo:
+            await tools["comfyui_generate_image"](prompt="a cat")
+
+        assert not respx.calls
+        assert "approval id" in str(excinfo.value)
+        records = self._read_audit(tmp_path)
+        decisions = [r for r in records if r.get("action") == "policy_decision"]
+        assert len(decisions) == 1
+        assert decisions[0]["extra"]["decision"] == "require_approval"
+        assert decisions[0]["extra"]["rule"] == "require_approval_node:KSampler"
+        # The pending approval and the fail-closed outcome are audited
+        # separately; the policy_decision record remains the single decision.
+        requested = [r for r in records if r.get("action") == "approval_requested"]
+        unavailable = [r for r in records if r.get("action") == "approval_unavailable"]
+        assert len(requested) == 1
+        assert len(unavailable) == 1
+        assert unavailable[0]["extra"]["status"] == "pending"
+
+    @respx.mock
+    async def test_require_approval_accepted_proceeds(self, tmp_path, components):
+        """AC2: an explicit approval within the timeout lets the submission
+        reach POST /prompt exactly once."""
+        from fastmcp.server.elicitation import AcceptedElicitation
+
+        from comfyui_mcp.approvals import ApprovalStore
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "approval-ok"})
+        )
+        store = ApprovalStore()
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+            approval_store=store,
+        )
+        ctx = unittest.mock.AsyncMock()
+        ctx.elicit = unittest.mock.AsyncMock(return_value=AcceptedElicitation(data=True))
+
+        result = await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert result["status"] == "submitted"
+        assert result["prompt_id"] == "approval-ok"
+        ctx.elicit.assert_awaited_once()
+        records = self._read_audit(tmp_path)
+        assert len([r for r in records if r.get("action") == "policy_decision"]) == 1
+        granted = [r for r in records if r.get("action") == "approval_granted"]
+        assert len(granted) == 1
+        assert granted[0]["extra"]["status"] == "approved"
+        assert granted[0]["extra"]["profile"] == "strict"
+        assert store.get(granted[0]["extra"]["approval_id"]).status == "approved"
+
+    @respx.mock
+    async def test_require_approval_declined_submits_nothing(self, tmp_path, components):
+        """AC2: a human denial leaves nothing submitted."""
+        from fastmcp.exceptions import ToolError
+        from fastmcp.server.elicitation import DeclinedElicitation
+
+        from comfyui_mcp.approvals import ApprovalStore
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        store = ApprovalStore()
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+            approval_store=store,
+        )
+        ctx = unittest.mock.AsyncMock()
+        ctx.elicit = unittest.mock.AsyncMock(return_value=DeclinedElicitation())
+
+        with pytest.raises(ToolError, match="not approved"):
+            await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert not respx.calls
+        assert len(store) == 1
+        records = self._read_audit(tmp_path)
+        denied = [r for r in records if r.get("action") == "approval_denied"]
+        assert len(denied) == 1
+        assert denied[0]["extra"]["status"] == "denied"
+        assert store.get(denied[0]["extra"]["approval_id"]).status == "denied"
+
+    @respx.mock
+    async def test_require_approval_accepted_false_is_a_denial(self, tmp_path, components):
+        """AC2: an accepted elicitation with data=False is not approval."""
+        from fastmcp.exceptions import ToolError
+        from fastmcp.server.elicitation import AcceptedElicitation
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        ctx = unittest.mock.AsyncMock()
+        ctx.elicit = unittest.mock.AsyncMock(return_value=AcceptedElicitation(data=False))
+
+        with pytest.raises(ToolError, match="not approved"):
+            await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert not respx.calls
+
+    @respx.mock
+    async def test_require_approval_timeout_fails_closed(self, tmp_path, components):
+        """AC2: a timeout is a denial, not an approval."""
+        import asyncio
+
+        from fastmcp.exceptions import ToolError
+
+        from comfyui_mcp.approvals import ApprovalStore
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        store = ApprovalStore()
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+            approval_store=store,
+            approval_timeout=0.01,
+        )
+        ctx = unittest.mock.AsyncMock()
+
+        async def _slow_elicit(*args, **kwargs):
+            await asyncio.sleep(10)
+
+        ctx.elicit = unittest.mock.AsyncMock(side_effect=_slow_elicit)
+
+        with pytest.raises(ToolError, match="expired"):
+            await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert not respx.calls
+        records = self._read_audit(tmp_path)
+        expired = [r for r in records if r.get("action") == "approval_expired"]
+        assert len(expired) == 1
+        assert expired[0]["extra"]["status"] == "expired"
+        assert expired[0]["extra"]["reason"] == "timeout"
 
     @respx.mock
     async def test_audit_mode_downgrades_deny_like_legacy_config(self, tmp_path, components):
