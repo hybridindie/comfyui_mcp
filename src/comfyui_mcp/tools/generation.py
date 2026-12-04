@@ -23,7 +23,7 @@ from comfyui_mcp.approvals import (
 )
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
-from comfyui_mcp.policy import PolicyEngine
+from comfyui_mcp.policy import POLICY_PROFILE_STATE_KEY, PolicyEngine, PolicyProfile
 from comfyui_mcp.progress import WebSocketProgress
 from comfyui_mcp.security.consent import read_approval, request_approval, uses_input_required
 from comfyui_mcp.security.inspector import (
@@ -154,6 +154,27 @@ async def _validate_model_via_resource(
     return None
 
 
+async def _active_policy_profile(
+    ctx: Context | None,
+    policy_engine: PolicyEngine | None,
+) -> PolicyProfile | None:
+    """The profile published for the currently-selected target, if any.
+
+    PolicyMiddleware runs before the tool body and stores the selected
+    target's ``policy_profile`` in the request-scoped state. Direct callers
+    (``ctx=None``) and tests keep the engine's default profile.
+    """
+    if ctx is None or policy_engine is None:
+        return None
+    try:
+        profile_name = await ctx.get_state(POLICY_PROFILE_STATE_KEY)
+    except Exception:
+        return None
+    if not profile_name:
+        return None
+    return policy_engine.profile_for(str(profile_name))
+
+
 async def _submit_workflow(
     *,
     wf: dict[str, Any],
@@ -244,7 +265,8 @@ async def _submit_workflow(
     # the profile and deciding rule) is audited; tool arguments are redacted by
     # the AuditLogger. A deny raises ToolError before the request is sent.
     if policy_engine is not None:
-        decision = policy_engine.evaluate(inspection.nodes_used, tool_name)
+        active_profile = await _active_policy_profile(ctx, policy_engine)
+        decision = policy_engine.evaluate(inspection.nodes_used, tool_name, profile=active_profile)
         policy_extra: dict[str, Any] = {
             "decision": decision.decision,
             "profile": decision.profile,

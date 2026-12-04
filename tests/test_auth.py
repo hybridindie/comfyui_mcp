@@ -171,10 +171,11 @@ class TestTargetClientPoolAuth:
 
 
 class TestServerPoolWiring:
-    def test_build_server_exposes_pool_and_default_client(self, monkeypatch):
+    def test_build_server_exposes_pool_and_router(self, monkeypatch):
         from comfyui_mcp import dependencies
         from comfyui_mcp.config import ComfyUISettings, Settings
         from comfyui_mcp.server import _build_server
+        from comfyui_mcp.target_router import TargetRouter
 
         for var in (
             "COMFYUI_URL",
@@ -202,13 +203,17 @@ class TestServerPoolWiring:
         )
         _, _, client, _ = _build_server(settings)
 
+        # The registration path receives a router that proxies to the pooled
+        # client for the calling session (default target when unbound).
+        assert isinstance(client, TargetRouter)
+
         pool = dependencies.get_client_pool()
-        assert pool.registry is not None
-        assert pool.default() is client
+        assert pool is client.pool
+        assert pool.registry is client.registry
+        assert client.current_name(None) == pool.registry.default_name == "bearer"
+        assert client.client_for(None) is pool.default()
         assert client.base_url == "http://bearer:8188"
         assert client.headers == {"Authorization": "Bearer tok-123"}
-        # The registration path still receives the same default client.
-        assert dependencies.get_client() is client
         # Clients are lazy: only the default exists until another target is used.
         assert pool.names() == ["bearer"]
 

@@ -400,9 +400,14 @@ class Settings(BaseModel):
 
         if env_overrides:
             default = self.targets[self.targets_default]
-            self.targets[self.targets_default] = TargetConfig.model_validate(
-                {**default.model_dump(), **env_overrides}
-            )
+            validated = TargetConfig.model_validate({**default.model_dump(), **env_overrides})
+            # ``model_dump()`` includes defaulted fields, so re-validation would
+            # mark every field explicit — including ``policy_profile``. Restore
+            # the original explicitness (plus the fields the env actually set)
+            # so a legacy ``security.default_profile`` is not silently
+            # downgraded to the target model's ``"default"``.
+            validated.__pydantic_fields_set__ = default.model_fields_set | set(env_overrides)
+            self.targets[self.targets_default] = validated
         return self
 
     @property
