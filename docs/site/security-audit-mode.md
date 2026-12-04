@@ -46,10 +46,36 @@ proceeding. That relay is best-effort by design; enforcing it is what
 }
 ```
 
+Every submission also gets a `policy_decision` record. In audit mode a policy
+rule that would deny or require approval is downgraded to `allow` with a
+warning, so the log still tells you what enforce mode would have done without
+blocking anything:
+
+```json
+{
+  "tool": "comfyui_run_workflow",
+  "action": "policy_decision",
+  "nodes_used": ["KSampler", "ExecutePython"],
+  "extra": {
+    "decision": "allow",
+    "profile": "default",
+    "rule": "denied_node:ExecutePython",
+    "warnings": ["node type 'ExecutePython' is denied by profile 'default'",
+                 "audit mode: denied_node:ExecutePython would deny for comfyui_run_workflow; not blocking"]
+  }
+}
+```
+
+Because audit mode never returns `require_approval`, it never creates a pending
+approval: the `approval_*` lifecycle records belong to enforce-mode profiles.
+Review the recorded decisions with `comfyui_list_policy_decisions` (filter by
+profile, tool, or decision) instead of parsing raw JSONL.
+
 Every tool call also gets a `called` entry record from the
 `SecurityMiddleware`; tools add lifecycle records (`submitted`,
 `completed`, `inspected`, ...). See [the audit log](./security-audit-log.md)
-for the queries that matter.
+for the record shapes, the hash chain, and the `scripts/verify_audit.py`
+verifier.
 
 ## Building your dangerous-node list
 
