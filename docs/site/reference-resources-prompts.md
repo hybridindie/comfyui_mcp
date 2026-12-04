@@ -3,7 +3,7 @@ type: reference
 title: "Resources & prompts"
 description: "The comfyui:// resource URIs and the 4 prompt recipes."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Resources & prompts
@@ -22,6 +22,7 @@ additionally anchors paths against an allowed root.
 | `comfyui://system` | Whitelisted system info: ComfyUI version, GPU VRAM, queue counts. Sensitive fields (hostname, OS, CPU, paths) excluded. |
 | `comfyui://settings` | ComfyUI server settings (sampler defaults, UI prefs, feature flags) from `GET /settings`. |
 | `comfyui://outputs` | Recent output files from history, newest first, with prompt/node/kind metadata (bounded to 100). |
+| `comfyui://targets` | Configured targets with URL, auth presence, TLS, policy profile, and the default selection; never credential values. |
 | `comfyui://jobs` | Queue ids plus a recent-history summary with per-prompt status and output counts (bounded to 20). |
 
 ## Prompts

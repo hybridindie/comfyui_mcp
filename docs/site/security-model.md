@@ -1,28 +1,32 @@
 ---
 type: concept
 title: "The security model"
-description: "The six server-side controls, how they compose, and where enforcement lives."
+description: "The server-side controls, how they compose, and where enforcement lives."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # The security model
 
 Every control lives in the server process, where no MCP client can disable
-it. Six controls compose into one pipeline.
+it. The controls compose into one pipeline.
 
-## The six controls
+## The controls
 
 | Control | Module | What it does |
 |---|---|---|
 | Workflow Inspector | `security/inspector.py` | Parses workflow JSON before submission: dangerous nodes, suspicious inputs, server-side replacements, subgraph recursion, and the optional declarative policy (`security.policy`) |
+| Policy Profiles | `policy.py` | Evaluates every submission against the target's profile: allow / deny / require-approval, paid-node and allowlist rules |
+| Approval Gate | `approvals.py`, `tools/generation.py` | A require-approval decision pauses before `POST /prompt` and waits for human elicitation; denial or expiry fails closed |
+| Target Credentials | `targets.py`, `client.py` | Per-target bearer/basic auth with secret-free public views and redacted errors |
+| Hash-chained Audit | `audit.py`, `scripts/verify_audit.py` | Each record links to its predecessor; edits or deletions are detectable |
 | Path Sanitizer | `security/sanitizer.py` | Validates every filename/subfolder/URL segment: traversal, null bytes, control chars, extension allowlist |
 | Rate Limiter | `security/rate_limit.py` | Token-bucket per category: workflow 10/min, generation 10/min, file_ops 30/min, read_only 60/min |
 | Audit Logger | `audit.py` | One structured JSON line per call, sensitive fields redacted |
 | Blocked endpoints | `client.py` (by omission) | `/userdata`, `/free`, `/users`, `/history` POST are never proxied — enforced by tests |
 | Elicitation gate | generation tools | Enforce mode: the tool pauses and asks the user before submitting a flagged workflow |
 
-Transport auth is separate from those six: when
+Transport auth is separate from those controls: when
 `transport.remote.auth.enabled` is on, the Streamable HTTP listener requires a
 static bearer token, refuses a non-loopback bind without one, records the
 identity label in the audit trail, and gives each identity its own rate-limit
@@ -44,8 +48,9 @@ SecurityMiddleware   → rate-limit check (file_ops bucket) + entry audit record
 Audit Logger         → result/audit entries (e.g. upload_rejected)
 ```
 
-A `comfyui_run_workflow` call adds the inspector between the middleware and
-the client, and the elicitation gate before submission in enforce mode.
+A `comfyui_run_workflow` call adds the inspector, the policy profile decision,
+and (for require-approval profiles) the human approval gate before
+submission, then writes the decision into the hash-chained audit trail.
 
 ## Enforcement is test-pinned
 

@@ -1,14 +1,14 @@
 ---
 type: reference
 title: "Tools"
-description: "All 60 comfyui_* tools, grouped by module, with parameters and return shapes."
+description: "All 63 comfyui_* tools, grouped by module, with parameters and return shapes."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # Tools
 
-All 60 tools. Generation/workflow/job tools return a uniform envelope
+All 63 tools. Generation/workflow/job tools return a uniform envelope
 (`status`, `prompt_id`, `outputs`, ...) — see the
 [workflow pipeline](./architecture/workflow-pipeline.md). List tools return
 the pagination envelope `{items, total, offset, limit, has_more}`.

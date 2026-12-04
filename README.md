@@ -50,7 +50,7 @@ For workflow streaming, use the mode that matches your use case:
 Tools expose Pydantic `Field` constraints on input parameters (ranges, lengths, descriptions) and `outputSchema` for structured responses. MCP clients get:
 
 - **Input validation**: Parameter constraints like `steps: 1-100`, `cfg: 1.0-30.0`, `width: 64-4096` appear in the tool's JSON schema
-- **Output schemas**: 26 tools return structured data with auto-generated `outputSchema`, enabling clients to parse responses without guessing the shape
+- **Output schemas**: 59 tools return structured data with auto-generated `outputSchema`, enabling clients to parse responses without guessing the shape
 - **Streamable HTTP transport**: Optional remote transport via `transport.remote.enabled` using the MCP spec's recommended Streamable HTTP protocol
 
 ## Recent Breaking Changes (2026-05)

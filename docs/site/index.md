@@ -21,7 +21,7 @@ features:
     details: Every workflow submission goes through the inspector. File operations pass through a path sanitizer. Every tool call is rate-limited and audit-logged. Dangerous ComfyUI endpoints are never proxied — enforced by tests, not convention.
   - title: Two security modes
     details: Audit mode logs dangerous-node warnings and lets work proceed. Enforce mode hard-blocks nodes outside a non-empty allowlist, and asks the user to confirm (MCP elicitation) before submitting flagged workflows.
-  - title: 56 tools, a real surface
+  - title: 63 tools, a real surface
     details: Generation, workflow authoring, job management, discovery, file operations, model search/download, and custom-node management — all typed with structured returns, not loose strings.
   - title: A creator track, with skills
     details: Plain-language guides for generating, editing, and batching; installable skills teach the assistant the flows, the parameter judgment, and the security-review sequence.
@@ -80,7 +80,7 @@ model is pinned by invariant tests.
 
 - **[What & why](./what-why.md)** — the reasoning behind every major design decision
 - **[Core concepts](./concepts.md)** — the vocabulary the rest of the docs assume
-- **[Security model](./security-model.md)** — the six controls and how they compose
+- **[Security model](./security-model.md)** — the security controls and how they compose
 - **[For creators](./for-creators.md)** — generate, edit, and batch without learning MCP
 - **[Architecture](./architecture/)** — the server, the client, the workflow pipeline
 - **[Reference](./reference.md)** — every tool, resource, config knob, env var

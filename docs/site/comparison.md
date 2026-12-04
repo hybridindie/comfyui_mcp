@@ -3,7 +3,7 @@ type: concept
 title: "How it compares"
 description: "comfyui-mcp-secure vs raw ComfyUI HTTP, vs the official Comfy MCP, vs a thin wrapper, and which to pick."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # How it compares
@@ -46,7 +46,7 @@ afterwards what did.
 | Workflow safety | Trusts the client | Inspected server-side; enforce profiles evaluate allow / deny / require-approval before submission |
 | Paths | Raw trust | Sanitized (traversal/null-byte/encoded/extension) |
 | Request volume | Unlimited | Token-bucket per category |
-| API knowledge the agent needs | Full — every endpoint, every quirk | 56 documented tools with typed results |
+| API knowledge the agent needs | Full — every endpoint, every quirk | 63 documented tools with typed results |
 | Model-Manager envelope quirks | Yours to handle | Normalized in the client |
 | Progress | Raw WebSocket protocol | Typed progress events + notifications |
 | Audit integrity | Whatever you build | Hash-chained JSONL + verifier |
@@ -87,7 +87,7 @@ accepted capabilities.
 | Rate limiting | Token bucket per tool category | No per-tool request throttling — internal timeouts, output caps and single-flight locks only |
 | Audit trail | Structured JSON per call, sensitive args redacted | Opt-in debug failure log, not an operation audit |
 | System info | Whitelisted — `/system_stats` filtered to VRAM, queue counts, version | Full passthrough, including ComfyUI's `argv` and Python version |
-| MCP surface | 56 tools, 7 resources, 4 prompts, `outputSchema` on structured-returning tools | 42 tools; no resources or prompts (handshake instructions instead) |
+| MCP surface | 63 tools, 7 resources, 4 prompts, `outputSchema` on structured-returning tools | 42 tools; no resources or prompts (handshake instructions instead) |
 | Breadth | Generation, jobs, discovery, nodes, models, history, files | Plus lifecycle (launch/stop/update/version switch), template gallery, slot editing, node-graph routing, partner models + billing, media preview |
 | Spend consent | Flags cloud/partner API nodes as dangerous by default | Per-call elicitation with fail-closed spend gates |
 

@@ -3,7 +3,7 @@ type: reference
 title: "Blocked endpoints"
 description: "The ComfyUI endpoints this server never proxies — and why."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Blocked endpoints
@@ -31,5 +31,5 @@ The same tests assert that a `/system_stats` caller beyond
 
 This is the design principle the whole project follows: **the client cannot
 make the server proxy something the server does not implement.** A malicious
-or confused LLM can only pick from the 56 tools that exist — and every one
+or confused LLM can only pick from the 63 tools that exist — and every one
 of those has passed the [security model](./security-model.md) checks.

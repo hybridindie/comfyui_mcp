@@ -3,7 +3,7 @@ type: concept
 title: "Core concepts"
 description: "The vocabulary the rest of the docs assume — tools, resources, prompts, the inspector, the sanitizer, elicitation."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-04
 ---
 
 # Core concepts
@@ -30,13 +30,14 @@ unwraps the Model Manager envelope. Transport details live in one place.
 Three component types, all served over MCP:
 
 - **Tools** (`comfyui_*`) — actions and queries the LLM calls explicitly.
-  56 of them across generation, workflow authoring, jobs, discovery, files,
+  63 of them across generation, workflow authoring, jobs, discovery, files,
   models, and custom nodes. Structured `dict` returns with generated
   `outputSchema`.
 - **Resources** (`comfyui://...`) — read-only state the LLM browses by URI
   without a tool call: `comfyui://models/{folder}`,
-  `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://system`,
-  `comfyui://settings`.
+  `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://jobs`,
+  `comfyui://outputs`, `comfyui://system`, `comfyui://settings`,
+  `comfyui://targets`.
 - **Prompts** — parameterized workflow recipes (`txt2img_prompt`,
   `img2img_prompt`, `inpaint_prompt`, `upscale_prompt`) that expand into
   user-message guidance for the LLM.

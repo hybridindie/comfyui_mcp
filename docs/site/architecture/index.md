@@ -3,7 +3,7 @@ type: index
 title: "Architecture"
 description: "How the server is built — the middleware stack, the client, the workflow pipeline, resources and prompts, background tasks."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-04
 ---
 
 # Architecture
@@ -25,6 +25,8 @@ flowchart TB
             WI[Workflow Inspector<br/>dangerous nodes · suspicious input<br/>+ elicitation gate]
             PS[Path Sanitizer<br/>traversal block · extension filter]
             RL[Rate Limiter<br/>token-bucket]
+            PP[Policy Profiles<br/>allow / deny / approval]
+            AG[Approval Gate<br/>human elicitation]
         end
 
         MW[SecurityMiddleware<br/>rate limit + entry audit<br/>on_call_tool hook]
@@ -35,7 +37,8 @@ flowchart TB
             T2[discovery · files · models · nodes]
         end
 
-        RES[Resources<br/>comfyui://models · nodes · queue · system · settings]
+        TR[Target Router + Pool<br/>per-session ComfyUI client]
+        RES[Resources<br/>models · nodes · queue · jobs · outputs · system · settings · targets]
         PR[Prompts<br/>txt2img · img2img · inpaint · upscale]
         TASKS[TasksExtension<br/>optional, Docket-backed]
 
@@ -55,7 +58,8 @@ flowchart TB
     MW --> Tools
     DI --> Tools
     Security --> Tools
-    Tools --> API
+    Tools --> TR
+    TR --> API
     Tools --> WS
     API -->|httpx| CS
     WS -->|websockets| CWS
