@@ -154,7 +154,8 @@ class TargetRegistry:
         return len(self._targets)
 
     def __iter__(self):
-        return iter(self._targets.values())
+        """Iterate target names, following the mapping convention."""
+        return iter(self._targets)
 
     def public_view(self) -> list[dict[str, Any]]:
         """Safe metadata for every target — never credential material."""

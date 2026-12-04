@@ -351,6 +351,22 @@ class TestLegacyTargetSynthesis:
         assert target.timeout_read == 120
         assert settings.target_registry.default.url == "https://gpu-server:8188"
 
+    def test_explicit_targets_default_is_kept_without_targets(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(yaml.dump({"targets_default": "default"}))
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.targets_default == "default"
+        assert settings.targets["default"].name == "default"
+
+    def test_stale_targets_default_without_targets_is_rejected(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(yaml.dump({"targets_default": "render"}))
+
+        with pytest.raises(ValueError, match=r"targets_default 'render'.*not in targets"):
+            load_settings(config_path=config_file)
+
     def test_empty_legacy_url_falls_back_to_local_default(self):
         settings = Settings(comfyui=ComfyUISettings.model_construct(url="", external_url=None))
 
@@ -437,6 +453,10 @@ class TestMultiTargetSettings:
                             "auth": {"type": "bearer", "token": "render-token"},
                         },
                     },
+                    "security": {
+                        "default_profile": "strict",
+                        "profiles": {"strict": {"mode": "enforce"}},
+                    },
                 }
             )
         )
@@ -450,6 +470,51 @@ class TestMultiTargetSettings:
         assert render.policy_profile == "strict"
         assert render.auth.type == "bearer"
         assert "render-token" not in repr(settings.target_registry.public_view())
+
+    def test_target_policy_profile_must_exist(self):
+        with pytest.raises(
+            ValueError,
+            match=r"target 'render' references unknown policy_profile 'missing'",
+        ):
+            Settings(
+                targets={
+                    "render": {
+                        "url": "https://render.example.com",
+                        "policy_profile": "missing",
+                    }
+                },
+                targets_default="render",
+            )
+
+    def test_target_policy_profile_matches_configured_profile(self):
+        settings = Settings(
+            security=SecuritySettings(
+                profiles={"strict": {"mode": "enforce"}},
+                default_profile="strict",
+            ),
+            targets={
+                "render": {
+                    "url": "https://render.example.com",
+                    "policy_profile": "strict",
+                }
+            },
+            targets_default="render",
+        )
+
+        assert settings.targets["render"].policy_profile == "strict"
+
+    def test_implicit_target_profile_falls_back_to_security_default(self):
+        settings = Settings(
+            security=SecuritySettings(
+                profiles={"strict": {"mode": "enforce"}},
+                default_profile="strict",
+            ),
+        )
+
+        # The synthesised target does not pin a profile, so the server default
+        # applies even though no profile named "default" exists.
+        assert settings.targets["default"].policy_profile == "default"
+        assert "policy_profile" not in settings.targets["default"].model_fields_set
 
     def test_explicit_targets_override_legacy_comfyui_block(self, tmp_path):
         config_file = tmp_path / "config.yaml"

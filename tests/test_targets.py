@@ -103,6 +103,13 @@ class TestTargetRegistry:
         assert registry.get("missing") is None
         assert registry.require("local").name == "local"
 
+    def test_iteration_yields_names(self):
+        registry = TargetRegistry(_targets(), default_name="local")
+
+        assert list(registry) == registry.names()
+        assert "local" in registry
+        assert next(iter(registry)) in registry
+
     def test_require_unknown_lists_available(self):
         registry = TargetRegistry(_targets(), default_name="local")
         with pytest.raises(KeyError, match="local"):

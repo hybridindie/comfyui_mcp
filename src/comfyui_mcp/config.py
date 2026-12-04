@@ -359,7 +359,6 @@ class Settings(BaseModel):
                     timeout_read=self.comfyui.timeout_read,
                 )
             }
-            self.targets_default = "default"
         else:
             materialised: dict[str, TargetConfig] = {}
             for key, target in self.targets.items():
@@ -372,11 +371,16 @@ class Settings(BaseModel):
                 materialised[key] = target.model_copy(update={"name": name})
             self.targets = materialised
 
-            if self.targets_default not in self.targets:
-                raise ValueError(
-                    f"targets_default {self.targets_default!r} is not in targets: "
-                    f"{sorted(self.targets)}"
-                )
+        # An explicitly configured ``targets_default`` must survive even when
+        # ``targets`` is omitted: the synthesised map only contains
+        # ``default``, so a stale name is a configuration error rather than a
+        # value to silently overwrite.
+        if self.targets_default not in self.targets:
+            raise ValueError(
+                f"targets_default {self.targets_default!r} is not in targets: "
+                f"{sorted(self.targets)}; set targets_default to one of those "
+                "names or add the missing target to the targets map"
+            )
 
         # COMFYUI_URL always wins for the default target, even when an explicit
         # ``targets`` block is configured, matching the legacy ``comfyui.url``
@@ -408,6 +412,22 @@ class Settings(BaseModel):
             # downgraded to the target model's ``"default"``.
             validated.__pydantic_fields_set__ = default.model_fields_set | set(env_overrides)
             self.targets[self.targets_default] = validated
+
+        # A target binds a named profile only when the operator sets one;
+        # otherwise the server's ``security.default_profile`` applies (see
+        # ``PolicyMiddleware._profile_for_current_target``). Validate the
+        # explicit bindings so a typo fails at load time instead of on the
+        # first policy evaluation.
+        for target_name, target in self.targets.items():
+            if (
+                "policy_profile" in target.model_fields_set
+                and target.policy_profile not in self.security.profiles
+            ):
+                raise ValueError(
+                    f"target {target_name!r} references unknown policy_profile "
+                    f"{target.policy_profile!r}; available profiles: "
+                    f"{sorted(self.security.profiles)}"
+                )
         return self
 
     @property
