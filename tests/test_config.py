@@ -73,6 +73,19 @@ class TestSettingsFromYAML:
         settings = load_settings(config_path=tmp_path / "nonexistent.yaml")
         assert settings.comfyui.url == "http://127.0.0.1:8188"
 
+    def test_duplicate_yaml_keys_are_rejected(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            "targets:\n"
+            "  default:\n"
+            "    url: http://first:8188\n"
+            "  default:\n"
+            "    url: http://second:8188\n"
+        )
+
+        with pytest.raises(ValueError, match="duplicate key 'default'"):
+            load_settings(config_path=config_file)
+
 
 class TestSettingsEnvOverrides:
     def test_env_overrides_url(self, monkeypatch):
@@ -328,6 +341,27 @@ class TestLegacyTargetSynthesis:
 
         assert settings.comfyui.url == "https://env-server:8188"
         assert settings.targets["default"].url == "https://env-server:8188"
+
+    def test_env_url_overrides_default_target_with_explicit_targets(self, tmp_path, monkeypatch):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets_default": "render",
+                    "targets": {
+                        "local": {"url": "http://127.0.0.1:8188"},
+                        "render": {"url": "https://render.example.com"},
+                    },
+                }
+            )
+        )
+        monkeypatch.setenv("COMFYUI_URL", "https://env-server:8188")
+
+        settings = load_settings(config_path=config_file)
+
+        assert settings.targets["render"].url == "https://env-server:8188"
+        assert settings.targets["local"].url == "http://127.0.0.1:8188"
+        assert settings.target_registry.default.url == "https://env-server:8188"
 
 
 class TestMultiTargetSettings:

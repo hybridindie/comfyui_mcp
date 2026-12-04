@@ -71,7 +71,20 @@ class TargetConfig(BaseModel):
             raise ValueError("target URL must use http or https")
         if not parsed.netloc:
             raise ValueError("target URL must have a valid host")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(
+                "target URL must not contain credentials; configure them in auth instead"
+            )
         return v
+
+
+def _strip_userinfo(url: str) -> str:
+    """Remove any ``user:password@`` component from a URL's authority."""
+    parsed = urlparse(url)
+    if parsed.username is None and parsed.password is None:
+        return url
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return parsed._replace(netloc=netloc).geturl()
 
 
 class TargetRegistry:
@@ -93,6 +106,10 @@ class TargetRegistry:
             name = target.name or key
             if not name:
                 raise ValueError("target name must not be empty")
+            if target.name and target.name != key:
+                raise ValueError(
+                    f"target {key!r} declares name {target.name!r}; the map key and name must match"
+                )
             if name in ordered:
                 raise ValueError(f"duplicate target name {name!r}; target names must be unique")
             ordered[name] = target.model_copy(update={"name": name})
@@ -144,7 +161,7 @@ class TargetRegistry:
         return [
             {
                 "name": name,
-                "url": target.url,
+                "url": _strip_userinfo(target.url),
                 "auth_type": target.auth.type,
                 "has_credentials": target.auth.has_credentials,
                 "tls_verify": target.tls_verify,

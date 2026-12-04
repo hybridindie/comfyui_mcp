@@ -64,6 +64,18 @@ class TestTargetConfig:
     def test_http_urls_accepted(self, url):
         assert TargetConfig(name="ok", url=url).url == url
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://operator:secret@host:8188",
+            "https://operator@host:8188",
+            "http://:secret@host:8188",
+        ],
+    )
+    def test_url_userinfo_rejected(self, url):
+        with pytest.raises(ValueError, match="credentials"):
+            TargetConfig(name="leaky", url=url)
+
 
 def _targets():
     return [
@@ -121,6 +133,24 @@ class TestTargetRegistry:
             default_name="local",
         )
         assert registry.require("local").name == "local"
+
+    def test_name_mismatching_map_key_rejected(self):
+        with pytest.raises(ValueError, match="must match"):
+            TargetRegistry(
+                {"local": TargetConfig(name="other", url="http://127.0.0.1:8188")},
+                default_name="local",
+            )
+
+    def test_public_view_strips_url_userinfo(self):
+        leaky = TargetConfig(name="leaky", url="https://leaky.example.com").model_copy(
+            update={"url": "https://operator:super-secret-password@leaky.example.com"}
+        )
+        registry = TargetRegistry([leaky], default_name="leaky")
+
+        rendered = repr(registry.public_view())
+        assert "operator" not in rendered
+        assert "super-secret-password" not in rendered
+        assert registry.public_view()[0]["url"] == "https://leaky.example.com"
 
     def test_public_view_has_no_secrets(self):
         registry = TargetRegistry(_targets(), default_name="local")

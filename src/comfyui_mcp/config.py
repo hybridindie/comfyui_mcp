@@ -359,12 +359,37 @@ class Settings(BaseModel):
                     f"targets_default {self.targets_default!r} is not in targets: "
                     f"{sorted(self.targets)}"
                 )
+
+        # COMFYUI_URL always wins for the default target, even when an explicit
+        # ``targets`` block is configured, matching the legacy ``comfyui.url``
+        # override.
+        env_url = os.environ.get("COMFYUI_URL")
+        if env_url:
+            default = self.targets[self.targets_default]
+            self.targets[self.targets_default] = TargetConfig.model_validate(
+                {**default.model_dump(), "url": env_url}
+            )
         return self
 
     @property
     def target_registry(self) -> TargetRegistry:
         """The validated registry for the configured targets."""
         return TargetRegistry(self.targets, self.targets_default)
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys instead of keeping the last."""
+
+    def construct_mapping(self, node, deep: bool = False):
+        if isinstance(node, yaml.MappingNode):
+            self.flatten_mapping(node)
+        mapping: dict = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise ValueError(f"duplicate key {key!r} in YAML configuration")
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
 
 
 def _apply_env_overrides(data: dict) -> dict:
@@ -437,7 +462,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     if path.exists():
         with open(path, encoding="utf-8") as f:
-            loaded = yaml.safe_load(f)
+            loaded = yaml.load(f, Loader=_UniqueKeyLoader)  # noqa: S506 — SafeLoader subclass
             if isinstance(loaded, dict):
                 data = loaded
 
