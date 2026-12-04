@@ -13,6 +13,37 @@ All 56 tools. Generation/workflow/job tools return a uniform envelope
 [workflow pipeline](./architecture/workflow-pipeline.md). List tools return
 the pagination envelope `{items, total, offset, limit, has_more}`.
 
+## Targets
+
+| Tool | Description |
+|------|-------------|
+| `comfyui_select_target` | Pin the target used by subsequent tool calls in this MCP session. Validated against the configured targets. An unknown name returns `{ok: false, error: "unknown_target", valid_targets: [...]}` and leaves the previous selection unchanged. Success returns `{ok, selected, url, is_default, valid_targets}`. |
+| `comfyui_list_targets` | List every configured target and the current session selection. Each entry carries `name`, `url`, `auth_type`, `has_credentials`, `tls_verify`, `timeout_connect`, `timeout_read`, `policy_profile`, `is_default`, and `selected`; credential values are never included. `include_health=True` probes each target's `/system_stats` in parallel with a short (2 s) timeout and adds a per-target `health` result — one unreachable target does not fail the listing. |
+
+### Session scope and selection
+
+- Selection is **per MCP session**, resolved from the transport: the
+  `mcp-session-id` header for Streamable HTTP, and one shared selection for
+  stdio (one client per process). The selection persists across calls until the
+  session changes it.
+- There is **no per-call target override**. `comfyui_select_target` is the only
+  way to change which instance a session uses; every other tool routes through
+  the session's current target.
+- The selected target's `policy_profile` (or `security.default_profile` when
+  the target does not set one) is what evaluates workflow submissions.
+- Selection is **not multi-tenant isolation**. All sessions share the process,
+  audit log, and rate limiters, and target credentials are outbound to
+  ComfyUI — they do not authenticate MCP clients. Use one process per tenant
+  behind authenticated TLS.
+
+### `comfyui://targets` resource
+
+The read-only `comfyui://targets` resource returns the same secret-free
+inventory as `comfyui_list_targets` — `selected`, `default`, and one entry per
+target — without probing health, so browsing it never issues a network request.
+The resource reports the registry default as `selected`; use
+`comfyui_list_targets` for the calling session's selection.
+
 ## Generation & workflows
 
 | Tool | Description |
