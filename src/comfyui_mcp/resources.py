@@ -18,6 +18,7 @@ from fastmcp import FastMCP
 
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.dependencies import get_client_pool
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer
 
@@ -264,5 +265,34 @@ def register_resources(
         )
 
     resource_fns["comfyui_jobs"] = comfyui_jobs
+
+    @mcp.resource(
+        "comfyui://targets",
+        name="ComfyUI Targets",
+        description="Configured ComfyUI targets: URL, auth presence, TLS, policy profile.",
+        mime_type="application/json",
+    )
+    async def comfyui_targets() -> str:
+        """Return the public target inventory. Read-only; never probes health.
+
+        Uses the same registry ``public_view()`` shape as
+        ``comfyui_list_targets`` — names, URLs, auth presence, TLS verification,
+        policy profiles and the default selection — and never credential
+        material. Health is intentionally excluded so browsing the resource
+        cannot issue network requests.
+        """
+        limiter.check("resource_targets")
+        await audit.async_log(tool="resource_targets", action="called")
+
+        registry = get_client_pool().registry
+        selected = registry.default_name
+        targets = []
+        for entry in registry.public_view():
+            item = dict(entry)
+            item["selected"] = entry["name"] == selected
+            targets.append(item)
+        return _json_str({"selected": selected, "default": selected, "targets": targets})
+
+    resource_fns["comfyui_targets"] = comfyui_targets
 
     return resource_fns
