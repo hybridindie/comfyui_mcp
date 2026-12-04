@@ -28,7 +28,7 @@ This server adds seven security layers that neither provides:
 
 The server exposes read-only ComfyUI state as **resources** the LLM can browse by URI without a tool call, and **prompts** as reusable workflow-template recipes:
 
-- **Resources**: `comfyui://models/{folder}`, `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://jobs`, `comfyui://outputs`, `comfyui://system`, `comfyui://settings`
+- **Resources**: `comfyui://models/{folder}`, `comfyui://nodes/installed`, `comfyui://queue`, `comfyui://jobs`, `comfyui://outputs`, `comfyui://system`, `comfyui://settings`, `comfyui://targets`
 - **Prompts**: `txt2img_prompt`, `img2img_prompt`, `inpaint_prompt`, `upscale_prompt`
 
 ### Dependency injection & background tasks (FastMCP 4)
@@ -174,6 +174,56 @@ comfyui:
 EOF
 ```
 
+### Multiple ComfyUI targets
+
+The `comfyui` block above is a single-target shorthand. To reach more than one
+ComfyUI instance from one server, declare a named `targets` map and pick the
+entry a session starts on with `targets_default`:
+
+```bash
+cat > ~/.comfyui-mcp/config.yaml << 'EOF'
+targets_default: "local"
+targets:
+  local:
+    url: "http://127.0.0.1:8188"
+    policy_profile: "default"
+  render:
+    url: "https://render.example.com"
+    tls_verify: true
+    timeout_read: 600
+    policy_profile: "strict"
+    auth:
+      type: "bearer"
+      token: "REPLACE_ME"
+  # Basic auth instead of bearer:
+  # studio:
+  #   url: "https://studio.example.com"
+  #   auth:
+  #     type: "basic"
+  #     username: "operator"
+  #     password: "REPLACE_ME"
+EOF
+```
+
+- Target names are unique, and `targets_default` must name one of them — the
+  server refuses to start otherwise.
+- `auth.type` is `none` (default), `bearer` (`token`), or `basic` (`username`,
+  plus optional `password`). Credentials belong in `auth`, never in the URL:
+  a URL with `user:password@` is rejected.
+- Each target may bind `policy_profile` to a key in `security.profiles`. A
+  target that does not set one uses `security.default_profile`; an unknown
+  profile name also falls back to that default.
+- Omit `targets` entirely and the legacy `comfyui` block is synthesised as the
+  implicit `default` target, so existing single-URL configs keep working.
+- `COMFYUI_URL` — and `COMFYUI_TLS_VERIFY`, `COMFYUI_TIMEOUT_CONNECT`,
+  `COMFYUI_TIMEOUT_READ` — always override the connection settings of the
+  default target, even when `targets` is explicit. Other targets are untouched.
+- `comfyui_list_targets` and `comfyui_select_target` choose the instance for the
+  current session. Selection is **not** multi-tenant isolation: all sessions
+  share one process, policy engine, and audit log, and outbound target
+  credentials do not authenticate MCP clients. Deploy behind authenticated TLS
+  and one process per tenant.
+
 ### Add to your MCP client
 
 The MCP server communicates over stdio. Add one of the following configurations to your MCP client (OpenCode, Claude Desktop, Cursor, or any stdio MCP client) depending on how you installed.
@@ -315,6 +365,16 @@ settings, downloads, node packs, subgraphs, presets, and other niche tools.
 Hidden tools are not listed in `tools/list` and a direct call by name returns
 `NotFoundError`, so the reduction is enforced server-side. Prompts and resources
 are unaffected.
+
+### Targets
+
+| Tool | Description |
+|------|-------------|
+| `comfyui_select_target` | Pin the ComfyUI target used by subsequent tool calls in this MCP session. Validated against the configured targets; an unknown name returns a structured error with the valid names and leaves the previous selection unchanged. |
+| `comfyui_list_targets` | List configured targets with URL, auth type and credential presence, TLS, timeouts, policy profile, and which is default/selected. Never returns credential values. `include_health=True` probes each target's `/system_stats` in parallel with a short timeout. |
+
+The `comfyui://targets` resource exposes the same secret-free inventory
+read-only; it reports the configured default rather than a session selection.
 
 ### Generation & Workflows
 

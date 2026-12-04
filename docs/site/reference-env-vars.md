@@ -33,6 +33,24 @@ CI where files are awkward.
 | `COMFYUI_HTTP_AUTH_ENABLED` | `transport.remote.auth.enabled` |
 | `COMFYUI_ALLOW_UNAUTHENTICATED_HTTP` | `transport.remote.allow_unauthenticated` |
 
+## Targets and precedence
+
+The connection variables apply to the **default target** — the entry named by
+`targets_default`, or the implicit `default` target synthesised from the
+`comfyui` block when `targets` is omitted:
+
+- `COMFYUI_URL` always wins for the default target's URL, even when an explicit
+  `targets` map is configured.
+- `COMFYUI_TLS_VERIFY`, `COMFYUI_TIMEOUT_CONNECT`, and `COMFYUI_TIMEOUT_READ`
+  similarly override the default target's TLS and timeout settings.
+- Non-default targets keep their configured values; the legacy variables do not
+  touch them.
+- There is no environment override for per-target `auth` credentials — configure
+  `targets.<name>.auth` in the config file.
+
+See [configuration](reference-config.md#named-targets-and-authentication) for
+the full target schema.
+
 ## Secrets
 
 Prefer environment variables over config files for tokens so secrets don't

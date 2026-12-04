@@ -25,6 +25,14 @@ This server keeps the consent path and adds the operator controls:
 | Approval | Consent prompt only | Enforce profiles can require a human approval; the submission waits for an explicit in-time approval and fails closed on denial or expiry |
 | Audit | Caller's responsibility | JSONL audit log, hash-chained (`seq` / `prev_hash` / `hash`), with `scripts/verify_audit.py` to detect edits and deletions |
 | Legacy config | — | A config without profiles synthesises a `default` profile from the old `mode` / `allowed_nodes` fields |
+| Connectivity | Local-first: one ComfyUI instance addressed by URL | Named `targets`, each with its own URL, TLS/timeouts, policy profile, and optional bearer/basic auth; `comfyui_select_target` switches the instance per MCP session |
+| Legacy targets | — | A config without a `targets` block synthesises a `default` target from `comfyui.url` / TLS / timeouts; `COMFYUI_URL` still overrides the default target |
+
+Both servers are local-first. The official server assumes the one ComfyUI
+instance on the machine; this one adds named targets and session-scoped
+selection when an operator fronts several instances. Neither makes session
+selection a multi-tenant boundary — the official server has no such boundary
+either.
 
 Pick the official server when consent prompts and a trusted local install are
 enough. Pick this one when an operator must define what may run and prove
@@ -127,8 +135,9 @@ the same ComfyUI instance; both can be open at once.
   is the better default
 - You already have a full application layer in front of ComfyUI with its
   own auth — this server's security work would duplicate it
-- You want a multi-user SaaS gateway — this is single-tenant; one process
-  per tenant
+- You want a multi-user SaaS gateway — this is single-tenant; one process per
+  tenant. Named targets and `comfyui_select_target` switch instances, but
+  session selection is not multi-tenant isolation
 
 ## The security posture in one paragraph
 

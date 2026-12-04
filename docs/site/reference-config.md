@@ -1,7 +1,7 @@
 ---
 type: reference
 title: "Configuration"
-description: "Every config.yaml field with its default — comfyui, security, rate_limits, model_search, logging, transport, tasks."
+description: "Every config.yaml field with its default — comfyui, targets, security, rate_limits, model_search, logging, transport, tasks."
 created: 2026-10-06
 updated: 2026-11-27
 ---
@@ -20,6 +20,21 @@ comfyui:
   tls_verify: true                 # TLS certificate verification
   timeout_connect: 30              # Connection timeout (seconds)
   timeout_read: 300                # Read timeout (seconds)
+
+targets_default: "default"         # Target a session starts on; must be a key in targets
+
+targets:                           # Optional named ComfyUI instances (omit for legacy single-URL)
+  default:                         # Synthesised from `comfyui` above when targets is omitted.
+    url: "http://127.0.0.1:8188"
+    tls_verify: true
+    timeout_connect: 30
+    timeout_read: 300
+    policy_profile: "default"      # Key in security.profiles
+    auth:
+      type: "none"                 # "none" | "bearer" | "basic"
+      # token: ""                  # bearer
+      # username: ""               # basic
+      # password: ""               # basic
 
 security:
   mode: "audit"                    # "audit" (log only) or "enforce" (block unapproved)
@@ -104,6 +119,15 @@ tasks:                             # Optional background tasks (FastMCP 4 TasksE
 
 ## Field notes
 
+- `targets` — the named ComfyUI instances this server can reach. Each entry is
+  a `TargetConfig` (see [Named targets and authentication](#named-targets-and-authentication)).
+  When the map is omitted, the legacy `comfyui` block is synthesised as one
+  target named `default`. When the map is present, each entry defines its own
+  connection and the legacy `comfyui` URL/TLS/timeout values are not used to
+  build targets (environment overrides still apply to the default target).
+- `targets_default` — the target a session uses until it calls
+  `comfyui_select_target`. It must name a key in `targets`; the server refuses
+  to start otherwise. With the legacy shorthand it is fixed to `default`.
 - `security.mode` — see [audit mode](./security-audit-mode.md) and
   [enforce mode](./security-enforce-mode.md). The default is audit.
 - `security.allowed_extensions` — the upload allowlist for
@@ -128,9 +152,10 @@ tasks:                             # Optional background tasks (FastMCP 4 TasksE
   Precedence is denied node → paid node → approval node → allowlist → allow.
   An empty `allowed_nodes` means "no allowlist restriction"; an empty
   `denied_nodes` / `require_approval_nodes` means the rule does not fire.
-- `security.default_profile` — the profile bound to the implicit default
-  target. It must name a key in `security.profiles`; the server refuses to
-  start otherwise. The map key and a profile's `name` must match.
+- `security.default_profile` — the fallback profile for any target that does not
+  set its own `policy_profile` (including the implicit legacy target). It must
+  name a key in `security.profiles`; the server refuses to start otherwise. The
+  map key and a profile's `name` must match.
 - `security.dangerous_nodes` — *additional* entries; the built-in default
   list always applies. Get candidates via `comfyui_audit_dangerous_nodes`.
 - `security.max_upload_size_mb` — local cap; also cross-checked against the
@@ -154,6 +179,72 @@ tasks:                             # Optional background tasks (FastMCP 4 TasksE
   Hidden tools are neither listed nor callable by name. Prompts/resources are
   unaffected.
 - `tasks.*` — off by default; see [background tasks](./architecture/tasks.md).
+
+## Named targets and authentication
+
+Each entry under `targets` is one ComfyUI instance:
+
+| Field | Meaning |
+|-------|---------|
+| `name` | Optional; when set it must equal the map key. Tools and resources address the key. |
+| `url` | `http://` or `https://` with a host. A URL carrying `user:password@` is rejected — put credentials in `auth`. |
+| `auth.type` | `none` (default), `bearer`, or `basic`. |
+| `auth.token` | Bearer token, sent as `Authorization: Bearer <token>`. Required for `bearer` at request time. |
+| `auth.username` / `auth.password` | Basic-auth credentials, sent as `Authorization: Basic <base64>`. `username` is required; `password` may be empty. |
+| `tls_verify` | Verify the target's TLS certificate (default `true`). Disabling it logs a warning. |
+| `timeout_connect` / `timeout_read` | Per-target timeouts in seconds (defaults `30` / `300`). |
+| `policy_profile` | Policy profile evaluated for submissions to this target. It must name a key in `security.profiles`; an unknown name falls back to `security.default_profile`. |
+
+Authentication is **outbound** to ComfyUI. It is not authentication of MCP
+clients: the server still expects an authenticated TLS reverse proxy in front
+of the HTTP transport, and target selection is not a tenancy boundary.
+
+Credentials are held only on the target object. `comfyui_list_targets` and the
+`comfyui://targets` resource expose `auth_type` and `has_credentials` — never
+the token, username, or password. Model errors hide input values, and the audit
+log redacts credential headers.
+
+### Legacy single-URL synthesis
+
+A config with no `targets` block is materialised as one target named `default`
+using the `comfyui` block's `url`, `tls_verify`, `timeout_connect`, and
+`timeout_read`. An empty legacy URL falls back to `http://127.0.0.1:8188`, and
+`targets_default` is fixed to `default`. Existing configs therefore need no
+change:
+
+```yaml
+comfyui:
+  url: "https://gpu-server:8188"
+```
+
+To add authentication or a second instance, migrate to an explicit map:
+
+```yaml
+targets_default: "default"
+targets:
+  default:
+    url: "https://gpu-server:8188"
+    policy_profile: "default"
+    auth:
+      type: "bearer"
+      token: "REPLACE_ME"
+```
+
+Target credentials are config-file only in this release — there is no
+per-target environment override for `auth.token`, `auth.username`, or
+`auth.password`. Restrict the config file's permissions accordingly.
+
+The legacy `comfyui.url` must not contain credentials either; a URL with
+userinfo fails validation. Put them under `auth` instead.
+
+### `COMFYUI_URL` precedence
+
+`COMFYUI_URL` overrides the **default target's** URL even when `targets` is
+explicit — the same rule that applied to `comfyui.url`. `COMFYUI_TLS_VERIFY`,
+`COMFYUI_TIMEOUT_CONNECT`, and `COMFYUI_TIMEOUT_READ` follow the same pattern
+for the default target. Non-default targets are never modified by the legacy
+environment variables, so a multi-target deployment can tune the default
+instance from the environment without disturbing the others.
 
 ## Policy profiles and legacy migration
 
