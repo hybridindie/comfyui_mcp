@@ -87,12 +87,22 @@ class PolicyMiddleware(Middleware):
         # lives for the duration of the request only.
         fastmcp_context = context.fastmcp_context
         if fastmcp_context is not None:
-            await fastmcp_context.set_state(
-                self.ENGINE_STATE_KEY, self._policy_engine, serializable=False
-            )
-            await fastmcp_context.set_state(
-                self.PROFILE_STATE_KEY, self._default_profile, serializable=False
-            )
+            try:
+                has_session = bool(fastmcp_context.session_id)
+            except AttributeError:
+                # Test contexts implement set_state without a session_id.
+                has_session = True
+            except RuntimeError:
+                # Calls made outside an MCP session (e.g. the hidden-tool
+                # profile test) cannot carry request state; skip publishing it.
+                has_session = False
+            if has_session:
+                await fastmcp_context.set_state(
+                    self.ENGINE_STATE_KEY, self._policy_engine, serializable=False
+                )
+                await fastmcp_context.set_state(
+                    self.PROFILE_STATE_KEY, self._default_profile, serializable=False
+                )
         return await call_next(context)
 
     async def audit_decision(
