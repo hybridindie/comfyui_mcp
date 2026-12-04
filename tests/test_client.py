@@ -7,7 +7,8 @@ import httpx
 import pytest
 import respx
 
-from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.client import ComfyUIClient, TargetClientPool, TargetRequestError
+from comfyui_mcp.targets import TargetConfig, TargetRegistry
 
 
 @pytest.fixture
@@ -855,3 +856,89 @@ class TestComfyUIManagerClient:
             return_value=httpx.Response(200, json={})
         )
         await client.reboot_comfyui()
+
+
+def _pool_registry(*targets: TargetConfig, default_name: str) -> TargetRegistry:
+    return TargetRegistry({target.name: target for target in targets}, default_name)
+
+
+class TestTargetClientPool:
+    def test_one_client_per_target(self):
+        registry = _pool_registry(
+            TargetConfig(name="alpha", url="http://alpha:8188"),
+            TargetConfig(name="beta", url="http://beta:8188"),
+            default_name="alpha",
+        )
+        pool = TargetClientPool(registry)
+
+        alpha = pool.get("alpha")
+        assert pool.get("alpha") is alpha, "get() must reuse the per-target client"
+        assert pool.get("beta") is not alpha
+        assert pool.default() is alpha
+        assert len(pool) == 2
+        assert pool.names() == ["alpha", "beta"]
+
+    def test_unknown_target_raises_without_creating_clients(self):
+        registry = _pool_registry(
+            TargetConfig(name="alpha", url="http://alpha:8188"), default_name="alpha"
+        )
+        pool = TargetClientPool(registry)
+        with pytest.raises(KeyError, match="unknown target"):
+            pool.get("missing")
+        assert len(pool) == 0
+
+    async def test_aclose_closes_every_client(self):
+        registry = _pool_registry(
+            TargetConfig(name="alpha", url="http://alpha:8188"),
+            TargetConfig(name="beta", url="http://beta:8188"),
+            default_name="alpha",
+        )
+        pool = TargetClientPool(registry)
+        alpha = pool.get("alpha")
+        beta = pool.get("beta")
+        # Materialise the underlying httpx clients without any network call.
+        await alpha._get_client()
+        await beta._get_client()
+        assert alpha._client is not None
+        assert beta._client is not None
+
+        await pool.aclose()
+
+        assert alpha._client is None
+        assert beta._client is None
+        assert len(pool) == 0
+        # Closing twice is safe (shutdown paths can run more than once).
+        await pool.aclose()
+
+    @respx.mock
+    async def test_unreachable_target_does_not_corrupt_other_clients(self, monkeypatch):
+        import asyncio
+
+        async def _no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        registry = _pool_registry(
+            TargetConfig(name="dead", url="http://dead:8188"),
+            TargetConfig(name="live", url="http://live:8188"),
+            default_name="dead",
+        )
+        pool = TargetClientPool(registry)
+        live = pool.get("live")
+        await live._get_client()
+        live_http = live._client
+
+        respx.get("http://dead:8188/queue").mock(
+            side_effect=httpx.ConnectError("connection refused")
+        )
+        respx.get("http://live:8188/queue").mock(
+            return_value=httpx.Response(200, json={"queue_running": [], "queue_pending": []})
+        )
+
+        with pytest.raises(TargetRequestError, match="'dead'"):
+            await pool.get("dead").get_queue()
+
+        # The healthy client is untouched: same object, still open, still works.
+        assert pool.get("live") is live
+        assert live._client is live_http
+        assert await live.get_queue() == {"queue_running": [], "queue_pending": []}

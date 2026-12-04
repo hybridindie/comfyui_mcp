@@ -17,7 +17,7 @@ Both patterns are valid per architecture.md rule 11.
 from __future__ import annotations
 
 from comfyui_mcp.audit import AuditLogger
-from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.client import ComfyUIClient, TargetClientPool
 from comfyui_mcp.policy import PolicyEngine
 from comfyui_mcp.security.inspector import WorkflowInspector
 from comfyui_mcp.security.model_checker import ModelChecker
@@ -29,6 +29,7 @@ from comfyui_mcp.security.sanitizer import PathSanitizer
 # instances. A provider raises if called before configuration — fail loud
 # rather than silently returning None.
 _client: ComfyUIClient | None = None
+_client_pool: TargetClientPool | None = None
 _audit: AuditLogger | None = None
 _inspector: WorkflowInspector | None = None
 _sanitizer: PathSanitizer | None = None
@@ -52,12 +53,14 @@ def configure_dependencies(
     generation_limiter: RateLimiter,
     file_limiter: RateLimiter,
     policy_engine: PolicyEngine | None = None,
+    client_pool: TargetClientPool | None = None,
 ) -> None:
     """Populate the module-level singleton slots. Called once at startup."""
-    global _client, _audit, _inspector, _sanitizer, _model_checker
+    global _client, _client_pool, _audit, _inspector, _sanitizer, _model_checker
     global _read_limiter, _workflow_limiter, _generation_limiter, _file_limiter
     global _policy_engine
     _client = client
+    _client_pool = client_pool
     _audit = audit
     _inspector = inspector
     _sanitizer = sanitizer
@@ -71,10 +74,11 @@ def configure_dependencies(
 
 def reset_dependencies() -> None:
     """Clear the singleton slots. For test isolation between modules."""
-    global _client, _audit, _inspector, _sanitizer, _model_checker
+    global _client, _client_pool, _audit, _inspector, _sanitizer, _model_checker
     global _read_limiter, _workflow_limiter, _generation_limiter, _file_limiter
     global _policy_engine
     _client = None
+    _client_pool = None
     _audit = None
     _inspector = None
     _sanitizer = None
@@ -91,6 +95,13 @@ def get_client() -> ComfyUIClient:
     if _client is None:
         raise RuntimeError("Dependencies not configured — call configure_dependencies() first")
     return _client
+
+
+def get_client_pool() -> TargetClientPool:
+    """Resolve the per-target HTTP client pool built at startup."""
+    if _client_pool is None:
+        raise RuntimeError("Dependencies not configured — call configure_dependencies() first")
+    return _client_pool
 
 
 def get_audit() -> AuditLogger:
