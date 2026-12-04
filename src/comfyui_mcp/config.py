@@ -12,12 +12,18 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from comfyui_mcp.policy import PAID_NODE_CLASSES, PolicyProfile
+from comfyui_mcp.targets import TargetConfig, TargetRegistry
 
 _logger = logging.getLogger(__name__)
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 _DEFAULT_CONFIG_PATH = Path.home() / ".comfyui-mcp" / "config.yaml"
+
+# Used when the legacy ``comfyui.url`` is empty or was never validated (for
+# example when settings are built with ``model_construct``); the historical
+# fallback for an unset URL is the local ComfyUI instance.
+_DEFAULT_TARGET_URL = "http://127.0.0.1:8188"
 
 _DEFAULT_DANGEROUS_NODES = [
     # Code execution — shell, eval, exec
@@ -74,6 +80,10 @@ _DEFAULT_ALLOWED_MODEL_EXTENSIONS = [".safetensors", ".ckpt", ".pt", ".pth", ".b
 
 
 class ComfyUISettings(BaseModel):
+    # A malformed URL can carry ``user:password@host`` userinfo; never echo the
+    # raw input in a validation error.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     url: str = "http://127.0.0.1:8188"
     external_url: str | None = None
     tls_verify: bool = True
@@ -314,6 +324,12 @@ class TasksSettings(BaseModel):
 
 
 class Settings(BaseModel):
+    # Pydantic's ``hide_input_in_errors`` is per-model, so a nested
+    # ``TargetConfig``/``TargetAuth`` failure is re-rendered at this level with
+    # its raw input unless ``Settings`` sets it too. Keep credentials out of
+    # any ValidationError raised on the startup path.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     comfyui: ComfyUISettings = ComfyUISettings()
     security: SecuritySettings = SecuritySettings()
     rate_limits: RateLimitSettings = RateLimitSettings()
@@ -322,6 +338,105 @@ class Settings(BaseModel):
     model_search: ModelSearchSettings = ModelSearchSettings()
     tools: ToolsSettings = ToolsSettings()
     tasks: TasksSettings = TasksSettings()
+    # Named ComfyUI targets. When omitted, the legacy ``comfyui`` block is
+    # synthesised as the implicit ``default`` target.
+    targets: dict[str, TargetConfig] = Field(default_factory=dict)
+    targets_default: str = "default"
+
+    @model_validator(mode="after")
+    def materialise_targets(self) -> Settings:
+        """Synthesise or validate the target map and its default."""
+        if not self.targets:
+            # ``comfyui`` may have been built with ``model_construct`` (or
+            # carry an empty URL), so tolerate an unvalidated value here and
+            # fall back to the historical local default.
+            self.targets = {
+                "default": TargetConfig(
+                    name="default",
+                    url=self.comfyui.url or _DEFAULT_TARGET_URL,
+                    tls_verify=self.comfyui.tls_verify,
+                    timeout_connect=self.comfyui.timeout_connect,
+                    timeout_read=self.comfyui.timeout_read,
+                )
+            }
+            self.targets_default = "default"
+        else:
+            materialised: dict[str, TargetConfig] = {}
+            for key, target in self.targets.items():
+                name = target.name or key
+                if name != key:
+                    raise ValueError(
+                        f"target {key!r} declares name {target.name!r}; "
+                        "the map key and name must match"
+                    )
+                materialised[key] = target.model_copy(update={"name": name})
+            self.targets = materialised
+
+            if self.targets_default not in self.targets:
+                raise ValueError(
+                    f"targets_default {self.targets_default!r} is not in targets: "
+                    f"{sorted(self.targets)}"
+                )
+
+        # COMFYUI_URL always wins for the default target, even when an explicit
+        # ``targets`` block is configured, matching the legacy ``comfyui.url``
+        # override. The sibling legacy env vars follow the same precedence so
+        # a single-target deployment can still tune TLS and timeouts without
+        # duplicating them under ``targets``.
+        env_overrides: dict[str, object] = {}
+        env_url = os.environ.get("COMFYUI_URL")
+        if env_url:
+            env_overrides["url"] = env_url
+        env_tls_verify = os.environ.get("COMFYUI_TLS_VERIFY")
+        if env_tls_verify is not None:
+            env_overrides["tls_verify"] = env_tls_verify.lower() in ("true", "1", "yes")
+        for env_var, field in (
+            ("COMFYUI_TIMEOUT_CONNECT", "timeout_connect"),
+            ("COMFYUI_TIMEOUT_READ", "timeout_read"),
+        ):
+            raw = os.environ.get(env_var)
+            if raw is not None:
+                env_overrides[field] = int(raw)
+
+        if env_overrides:
+            default = self.targets[self.targets_default]
+            self.targets[self.targets_default] = TargetConfig.model_validate(
+                {**default.model_dump(), **env_overrides}
+            )
+        return self
+
+    @property
+    def target_registry(self) -> TargetRegistry:
+        """The validated registry for the configured targets."""
+        return TargetRegistry(self.targets, self.targets_default)
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys instead of keeping the last."""
+
+    def construct_mapping(self, node, deep: bool = False):
+        if isinstance(node, yaml.MappingNode):
+            # Detect duplicate keys among the mapping's *explicit* keys before
+            # merge keys (``<<``) are flattened in. PyYAML appends anchored
+            # overrides after the merge key, so an anchor plus an explicit
+            # override is legal YAML and must not be reported as a duplicate.
+            seen: set = set()
+            for key_node, _value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=deep)
+                if key in seen:
+                    raise ValueError(f"duplicate key {key!r} in YAML configuration")
+                seen.add(key)
+            self.flatten_mapping(node)
+
+        mapping: dict = {}
+        for key_node, value_node in node.value:
+            # ``flatten_mapping`` prepends merged keys, so explicit keys appear
+            # later and win. Do not treat that override as a duplicate.
+            key = self.construct_object(key_node, deep=deep)
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
 
 
 def _apply_env_overrides(data: dict) -> dict:
@@ -394,7 +509,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     if path.exists():
         with open(path, encoding="utf-8") as f:
-            loaded = yaml.safe_load(f)
+            loaded = yaml.load(f, Loader=_UniqueKeyLoader)  # noqa: S506 — SafeLoader subclass
             if isinstance(loaded, dict):
                 data = loaded
 
