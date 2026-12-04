@@ -19,7 +19,7 @@ from comfyui_mcp.workflow.validation import _is_link
 WorkflowFormat = Literal["api", "ui"]
 
 # Guard against malicious or malformed self-referencing subgraph definitions.
-_MAX_SUBGRAPH_DEPTH = 32
+MAX_SUBGRAPH_DEPTH = 32
 
 # Optional class_type -> ordered widget field names.  A UI export only names
 # widgets that were converted to inputs; unlinked widgets are positional.  When
@@ -133,6 +133,17 @@ def _address_label(address: WorkflowAddress) -> str:
     return f"{address.qualified_id()}:{address.field}"
 
 
+def _raw_address_label(address: Mapping[str, Any]) -> str:
+    """Best-effort label for an address mapping that failed to coerce."""
+    node_id = address.get("node_id")
+    if node_id is None:
+        node_id = address.get("qualified_id")
+    field = address.get("field")
+    if node_id is not None and field is not None:
+        return f"{node_id}:{field}"
+    return repr(dict(address))
+
+
 def _value_type(value: Any) -> str:
     """Return a JSON-ish type name for a slot value."""
     if value is None:
@@ -240,7 +251,7 @@ def _list_api(
                 )
             )
 
-        if nested is not None and depth < _MAX_SUBGRAPH_DEPTH:
+        if nested is not None and depth < MAX_SUBGRAPH_DEPTH:
             body = _api_node_map(nested)
             if body:
                 _list_api(body, (*path, str(node_id)), slots, depth + 1)
@@ -475,7 +486,7 @@ def _list_ui_container(
         _list_ui_node(node, path, widget_names, slots)
 
         subgraph = _subgraph_lookup(node, subgraphs)
-        if subgraph is None or depth >= _MAX_SUBGRAPH_DEPTH:
+        if subgraph is None or depth >= MAX_SUBGRAPH_DEPTH:
             continue
         name = str(node.get("id", "")) if node.get("id") is not None else node.get("type")
         subgraph_key = str(subgraph.get("id") or subgraph.get("name") or name or "")
@@ -605,13 +616,19 @@ def _coerce_address(address: Any, fmt: WorkflowFormat) -> WorkflowAddress:
     if not isinstance(address, Mapping):
         raise TypeError("address must be a WorkflowAddress or a mapping")
 
-    path = address.get("path", ())
-    if isinstance(path, str):
+    path = address.get("path")
+    path_parts: tuple[str, ...]
+    if path is None:
+        path_parts = ()
+    elif isinstance(path, str):
         path_parts = tuple(part for part in path.split(":") if part)
     elif isinstance(path, (list, tuple)):
         path_parts = tuple(str(part) for part in path)
     else:
-        path_parts = ()
+        raise ValueError(
+            f"Invalid address {_raw_address_label(address)}: "
+            f"path must be a string, list, or tuple, not {_value_type(path)}"
+        )
 
     node_id = address.get("node_id")
     if node_id is None and "qualified_id" in address:

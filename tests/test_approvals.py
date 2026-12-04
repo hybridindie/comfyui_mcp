@@ -143,6 +143,17 @@ class TestApprovalStore:
         with pytest.raises(ValueError):
             store.create(profile="strict", tool="run_workflow", ttl_seconds=0)
 
+    def test_invalid_ttl_does_not_evict_existing(self):
+        clock = _Clock()
+        store = ApprovalStore(ttl_seconds=60, max_pending=1, clock=clock)
+        first = store.create(profile="strict", tool="run_workflow")
+
+        with pytest.raises(ValueError):
+            store.create(profile="strict", tool="generate_image", ttl_seconds=-1)
+
+        assert store.get(first.approval_id).status == "pending"
+        assert len(store) == 1
+
 
 class TestListPolicyDecisions:
     """AC4: recorded policy decisions are filterable and paginated."""

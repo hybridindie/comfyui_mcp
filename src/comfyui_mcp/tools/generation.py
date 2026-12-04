@@ -353,7 +353,26 @@ async def _submit_workflow(
             accepted = action == "accept"
             data = getattr(elicit_result, "data", None) if accepted else None
             if not (accepted and data is True):
-                store.resolve(approval.approval_id, approved=False)
+                try:
+                    store.resolve(approval.approval_id, approved=False)
+                except (ApprovalExpiredError, UnknownApprovalError):
+                    # Mirror the accept path: the approval can no longer be
+                    # resolved (expired or lost from the store). Fail closed
+                    # with the same structured audit record and error instead
+                    # of leaking a raw KeyError/RuntimeError to the caller.
+                    await audit.async_log(
+                        tool=tool_name,
+                        action="approval_expired",
+                        extra={
+                            **approval.to_dict(),
+                            "reason": "expired",
+                            "rule": decision.rule,
+                        },
+                    )
+                    raise ToolError(
+                        f"Workflow blocked — approval id {approval.approval_id} "
+                        f"expired before it could be applied. Nothing was submitted."
+                    ) from None
                 await audit.async_log(
                     tool=tool_name,
                     action="approval_denied",

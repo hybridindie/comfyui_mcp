@@ -2,14 +2,18 @@
 
 import importlib.util
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+import comfyui_mcp.audit as audit_module
 from comfyui_mcp.audit import (
+    _MAX_TAIL_SCAN_BYTES,
     AuditLogger,
+    _read_last_record,
     compute_record_hash,
     read_records,
 )
@@ -162,6 +166,20 @@ class TestReadRecords:
 
         assert [record["tool"] for record in read] == ["one", "two"]
 
+    def test_invalid_utf8_lines_are_skipped(self, tmp_path, caplog):
+        path = tmp_path / "audit.log"
+        path.write_bytes(
+            b'{"timestamp": "t", "tool": "one", "action": "called"}\n'
+            b"\xff\xfe not utf-8\n"
+            b'{"timestamp": "t", "tool": "two", "action": "called"}\n'
+        )
+
+        with caplog.at_level(logging.WARNING, logger="comfyui_mcp.audit"):
+            read = read_records(path)
+
+        assert [record["tool"] for record in read] == ["one", "two"]
+        assert "undecodable line 2" in caplog.text
+
     def test_legacy_records_are_returned_unchanged(self, tmp_path):
         path = tmp_path / "audit.log"
         legacy = {"timestamp": "t", "tool": "old", "action": "called"}
@@ -172,6 +190,47 @@ class TestReadRecords:
 
     def test_missing_file_returns_empty(self, tmp_path):
         assert read_records(tmp_path / "does-not-exist.log") == []
+
+
+class TestTailRead:
+    """The logger's backward tail scan is bounded and fails closed on errors."""
+
+    def test_corrupt_tail_links_to_last_good_record(self, tmp_path):
+        path, records = _log_three(tmp_path)
+        with path.open("ab") as fh:
+            fh.write(b"{broken tail\n")
+
+        logger = AuditLogger(audit_file=path)
+        record = logger.log(tool="after_corruption", action="called")
+
+        assert record.seq == 4
+        assert record.prev_hash == records[-1]["hash"]
+
+    def test_tail_scan_is_capped(self, tmp_path):
+        path, _ = _log_three(tmp_path)
+        with path.open("ab") as fh:
+            fh.write(b"\n" * (_MAX_TAIL_SCAN_BYTES + 2))
+
+        assert _read_last_record(path) is None
+
+        record = AuditLogger(audit_file=path).log(tool="after_gap", action="called")
+        assert record.seq == 1
+        assert record.prev_hash == ""
+
+    def test_read_failure_fails_closed(self, tmp_path, monkeypatch):
+        path = tmp_path / "audit.log"
+        logger = AuditLogger(audit_file=path)
+        logger.log(tool="first", action="called")
+        before = path.read_bytes()
+
+        def _boom(_path):
+            raise OSError("injected read failure")
+
+        monkeypatch.setattr(audit_module, "_read_last_record", _boom)
+
+        logger.log(tool="should_not_append", action="called")
+
+        assert path.read_bytes() == before
 
 
 class TestVerifier:
@@ -259,6 +318,16 @@ class TestVerifier:
 
         assert problems[0].line == 2
         assert "malformed JSON" in problems[0].reason
+
+    def test_invalid_utf8_is_unreadable_not_a_chain_break(self, tmp_path):
+        path = tmp_path / "audit.log"
+        path.write_bytes(
+            b'{"timestamp": "t", "tool": "one", "action": "called"}\n\xff\xfe not utf-8\n'
+        )
+
+        with pytest.raises(OSError, match="invalid UTF-8"):
+            verify_audit.verify_chain(path)
+        assert verify_audit.main([str(path)]) == 2
 
     def test_missing_file_exits_two(self, tmp_path):
         assert verify_audit.main([str(tmp_path / "missing.log")]) == 2
