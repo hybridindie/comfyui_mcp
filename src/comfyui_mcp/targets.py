@@ -27,7 +27,7 @@ class TargetAuth(BaseModel):
     messages that render the model.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     type: AuthType = "none"
     token: str | None = Field(default=None, repr=False)
@@ -53,7 +53,7 @@ class TargetAuth(BaseModel):
 class TargetConfig(BaseModel):
     """A single ComfyUI instance and how to reach it."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     name: str = ""
     url: str = _LOCAL_DEFAULT_URL

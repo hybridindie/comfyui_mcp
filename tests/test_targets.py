@@ -19,8 +19,9 @@ class TestTargetAuth:
         assert auth.has_credentials is True
 
     def test_basic_requires_username(self):
-        with pytest.raises(ValueError, match="username"):
-            TargetAuth(type="basic", password="secret")
+        with pytest.raises(ValueError, match="username") as excinfo:
+            TargetAuth(type="basic", password="super-secret-password")
+        assert "super-secret-password" not in str(excinfo.value)
 
     def test_basic_with_username_has_credentials(self):
         auth = TargetAuth(type="basic", username="operator", password="secret")
@@ -73,8 +74,9 @@ class TestTargetConfig:
         ],
     )
     def test_url_userinfo_rejected(self, url):
-        with pytest.raises(ValueError, match="credentials"):
+        with pytest.raises(ValueError, match="credentials") as excinfo:
             TargetConfig(name="leaky", url=url)
+        assert "secret" not in str(excinfo.value)
 
 
 def _targets():

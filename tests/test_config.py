@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from comfyui_mcp.config import (
+    ComfyUISettings,
     ModelSearchSettings,
     SecuritySettings,
     Settings,
@@ -85,6 +86,24 @@ class TestSettingsFromYAML:
 
         with pytest.raises(ValueError, match="duplicate key 'default'"):
             load_settings(config_path=config_file)
+
+    def test_yaml_merge_key_override_is_allowed(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            "base: &base\n"
+            "  url: http://anchor:8188\n"
+            "  timeout_read: 600\n"
+            "targets:\n"
+            "  default:\n"
+            "    <<: *base\n"
+            "    url: http://override:8188\n"
+        )
+
+        settings = load_settings(config_path=config_file)
+
+        target = settings.targets["default"]
+        assert target.url == "http://override:8188"
+        assert target.timeout_read == 600
 
 
 class TestSettingsEnvOverrides:
@@ -332,6 +351,12 @@ class TestLegacyTargetSynthesis:
         assert target.timeout_read == 120
         assert settings.target_registry.default.url == "https://gpu-server:8188"
 
+    def test_empty_legacy_url_falls_back_to_local_default(self):
+        settings = Settings(comfyui=ComfyUISettings.model_construct(url="", external_url=None))
+
+        assert settings.targets["default"].url == "http://127.0.0.1:8188"
+        assert settings.target_registry.default.url == "http://127.0.0.1:8188"
+
     def test_env_url_overrides_default_target(self, tmp_path, monkeypatch):
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml.dump({"comfyui": {"url": "http://file-server:8188"}}))
@@ -341,6 +366,35 @@ class TestLegacyTargetSynthesis:
 
         assert settings.comfyui.url == "https://env-server:8188"
         assert settings.targets["default"].url == "https://env-server:8188"
+
+    def test_env_tls_and_timeouts_apply_to_explicit_default_target(self, tmp_path, monkeypatch):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets_default": "render",
+                    "targets": {
+                        "local": {"url": "http://127.0.0.1:8188"},
+                        "render": {"url": "https://render.example.com"},
+                    },
+                }
+            )
+        )
+        monkeypatch.setenv("COMFYUI_TLS_VERIFY", "false")
+        monkeypatch.setenv("COMFYUI_TIMEOUT_CONNECT", "7")
+        monkeypatch.setenv("COMFYUI_TIMEOUT_READ", "111")
+
+        settings = load_settings(config_path=config_file)
+
+        render = settings.targets["render"]
+        assert render.tls_verify is False
+        assert render.timeout_connect == 7
+        assert render.timeout_read == 111
+        # Non-default targets are untouched.
+        local = settings.targets["local"]
+        assert local.tls_verify is True
+        assert local.timeout_connect == 30
+        assert local.timeout_read == 300
 
     def test_env_url_overrides_default_target_with_explicit_targets(self, tmp_path, monkeypatch):
         config_file = tmp_path / "config.yaml"

@@ -20,6 +20,11 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 _DEFAULT_CONFIG_PATH = Path.home() / ".comfyui-mcp" / "config.yaml"
 
+# Used when the legacy ``comfyui.url`` is empty or was never validated (for
+# example when settings are built with ``model_construct``); the historical
+# fallback for an unset URL is the local ComfyUI instance.
+_DEFAULT_TARGET_URL = "http://127.0.0.1:8188"
+
 _DEFAULT_DANGEROUS_NODES = [
     # Code execution — shell, eval, exec
     "Terminal",  # comfyui-colab: shell via subprocess
@@ -332,10 +337,13 @@ class Settings(BaseModel):
     def materialise_targets(self) -> Settings:
         """Synthesise or validate the target map and its default."""
         if not self.targets:
+            # ``comfyui`` may have been built with ``model_construct`` (or
+            # carry an empty URL), so tolerate an unvalidated value here and
+            # fall back to the historical local default.
             self.targets = {
                 "default": TargetConfig(
                     name="default",
-                    url=self.comfyui.url,
+                    url=self.comfyui.url or _DEFAULT_TARGET_URL,
                     tls_verify=self.comfyui.tls_verify,
                     timeout_connect=self.comfyui.timeout_connect,
                     timeout_read=self.comfyui.timeout_read,
@@ -362,12 +370,28 @@ class Settings(BaseModel):
 
         # COMFYUI_URL always wins for the default target, even when an explicit
         # ``targets`` block is configured, matching the legacy ``comfyui.url``
-        # override.
+        # override. The sibling legacy env vars follow the same precedence so
+        # a single-target deployment can still tune TLS and timeouts without
+        # duplicating them under ``targets``.
+        env_overrides: dict[str, object] = {}
         env_url = os.environ.get("COMFYUI_URL")
         if env_url:
+            env_overrides["url"] = env_url
+        env_tls_verify = os.environ.get("COMFYUI_TLS_VERIFY")
+        if env_tls_verify is not None:
+            env_overrides["tls_verify"] = env_tls_verify.lower() in ("true", "1", "yes")
+        for env_var, field in (
+            ("COMFYUI_TIMEOUT_CONNECT", "timeout_connect"),
+            ("COMFYUI_TIMEOUT_READ", "timeout_read"),
+        ):
+            raw = os.environ.get(env_var)
+            if raw is not None:
+                env_overrides[field] = int(raw)
+
+        if env_overrides:
             default = self.targets[self.targets_default]
             self.targets[self.targets_default] = TargetConfig.model_validate(
-                {**default.model_dump(), "url": env_url}
+                {**default.model_dump(), **env_overrides}
             )
         return self
 
@@ -382,12 +406,25 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
     def construct_mapping(self, node, deep: bool = False):
         if isinstance(node, yaml.MappingNode):
+            # Detect duplicate keys among the mapping's *explicit* keys before
+            # merge keys (``<<``) are flattened in. PyYAML appends anchored
+            # overrides after the merge key, so an anchor plus an explicit
+            # override is legal YAML and must not be reported as a duplicate.
+            seen: set = set()
+            for key_node, _value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=deep)
+                if key in seen:
+                    raise ValueError(f"duplicate key {key!r} in YAML configuration")
+                seen.add(key)
             self.flatten_mapping(node)
+
         mapping: dict = {}
         for key_node, value_node in node.value:
+            # ``flatten_mapping`` prepends merged keys, so explicit keys appear
+            # later and win. Do not treat that override as a duplicate.
             key = self.construct_object(key_node, deep=deep)
-            if key in mapping:
-                raise ValueError(f"duplicate key {key!r} in YAML configuration")
             mapping[key] = self.construct_object(value_node, deep=deep)
         return mapping
 
