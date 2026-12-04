@@ -1773,6 +1773,104 @@ class TestPolicyEnforcement:
         assert store.get(denied[0]["extra"]["approval_id"]).status == "denied"
 
     @respx.mock
+    async def test_require_approval_denied_after_expiry_fails_closed(self, tmp_path, components):
+        """A denial that can no longer be resolved is treated like expiry."""
+        from datetime import UTC, datetime, timedelta
+
+        from fastmcp.exceptions import ToolError
+        from fastmcp.server.elicitation import DeclinedElicitation
+
+        from comfyui_mcp.approvals import ApprovalStore
+
+        class _Clock:
+            def __init__(self) -> None:
+                self.now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+
+            def __call__(self) -> datetime:
+                return self.now
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        clock = _Clock()
+        store = ApprovalStore(ttl_seconds=5, clock=clock)
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+            approval_store=store,
+            approval_timeout=5,
+        )
+        ctx = unittest.mock.AsyncMock()
+
+        async def _decline_after_expiry(*args, **kwargs):
+            clock.now += timedelta(seconds=10)
+            return DeclinedElicitation()
+
+        ctx.elicit = unittest.mock.AsyncMock(side_effect=_decline_after_expiry)
+
+        with pytest.raises(ToolError, match="expired"):
+            await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert not respx.calls
+        records = self._read_audit(tmp_path)
+        expired = [r for r in records if r.get("action") == "approval_expired"]
+        assert len(expired) == 1
+        assert expired[0]["extra"]["reason"] == "expired"
+        assert expired[0]["extra"]["rule"] == "require_approval_node:KSampler"
+        assert not [r for r in records if r.get("action") == "approval_denied"]
+
+    @respx.mock
+    async def test_require_approval_denied_unknown_id_fails_closed(self, tmp_path, components):
+        """A missing approval on the deny path is a fail-closed expiry, not a crash."""
+        from fastmcp.exceptions import ToolError
+        from fastmcp.server.elicitation import DeclinedElicitation
+
+        from comfyui_mcp.approvals import ApprovalStore, UnknownApprovalError
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        store = ApprovalStore()
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+            approval_store=store,
+        )
+        ctx = unittest.mock.AsyncMock()
+        ctx.elicit = unittest.mock.AsyncMock(return_value=DeclinedElicitation())
+
+        with (
+            unittest.mock.patch.object(
+                store,
+                "resolve",
+                side_effect=UnknownApprovalError("gone"),
+            ),
+            pytest.raises(ToolError, match="expired"),
+        ):
+            await tools["comfyui_generate_image"](prompt="a cat", ctx=ctx)
+
+        assert not respx.calls
+        records = self._read_audit(tmp_path)
+        expired = [r for r in records if r.get("action") == "approval_expired"]
+        assert len(expired) == 1
+
+    @respx.mock
     async def test_require_approval_accepted_false_is_a_denial(self, tmp_path, components):
         """AC2: an accepted elicitation with data=False is not approval."""
         from fastmcp.exceptions import ToolError
