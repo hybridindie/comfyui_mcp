@@ -10,11 +10,13 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.policy import PolicyEngine
 from comfyui_mcp.progress import WebSocketProgress
 from comfyui_mcp.security.consent import read_approval, request_approval, uses_input_required
 from comfyui_mcp.security.inspector import (
@@ -160,6 +162,8 @@ async def _submit_workflow(
     inspect_extra: dict[str, Any] | None = None,
     ctx: Context | None = None,
     partial_execution_targets: list[str] | None = None,
+    policy_engine: PolicyEngine | None = None,
+    policy_arguments: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Inspect, submit, and optionally wait for a workflow.
 
@@ -225,6 +229,38 @@ async def _submit_workflow(
     if model_checker is not None:
         log_kwargs["status"] = "allowed"
     await audit.async_log(**log_kwargs)
+
+    # Policy gate: decide allow / deny / require_approval from the inspected node
+    # types before any submission reaches POST /prompt. The decision (including
+    # the profile and deciding rule) is audited; tool arguments are redacted by
+    # the AuditLogger. A deny raises ToolError before the request is sent.
+    if policy_engine is not None:
+        decision = policy_engine.evaluate(inspection.nodes_used, tool_name)
+        policy_extra: dict[str, Any] = {
+            "decision": decision.decision,
+            "profile": decision.profile,
+            "rule": decision.rule,
+            "arguments": dict(policy_arguments or {}),
+        }
+        if decision.warnings:
+            policy_extra["warnings"] = list(decision.warnings)
+        await audit.async_log(
+            tool=tool_name,
+            action="policy_decision",
+            nodes_used=inspection.nodes_used,
+            extra=policy_extra,
+        )
+        if decision.decision == "deny":
+            raise ToolError(
+                f"Workflow denied by policy profile {decision.profile!r}: {decision.rule}"
+            )
+        # require_approval: the decision is recorded here; S3 owns the pending
+        # execution that follows approval.
+
+    # Elicitation gate (Phase 5): in enforce mode with warnings, ask the user
+    # to confirm before submitting. Only fires when ctx is provided (a live
+    # MCP request). Direct/test callers (ctx=None) keep the pre-existing
+    # behavior — WorkflowBlockedError is raised below for enforce + warnings.
 
     # Enforce-mode warning policy. Hard policy violations (deny_nodes,
     # max_nodes, model folders) already raised inside inspect(); this gate
@@ -622,6 +658,7 @@ def register_generation_tools(
     progress: WebSocketProgress | None = None,
     model_checker: ModelChecker | None = None,
     sanitizer: PathSanitizer,
+    policy_engine: PolicyEngine | None = None,
 ) -> dict[str, Any]:
     """Register generation tools."""
     tool_fns: dict[str, Any] = {}
@@ -682,6 +719,8 @@ def register_generation_tools(
             model_checker=model_checker,
             ctx=ctx,
             partial_execution_targets=partial_execution_targets,
+            policy_engine=policy_engine,
+            policy_arguments={"workflow": wf},
         )
 
     tool_fns["comfyui_run_workflow"] = comfyui_run_workflow
@@ -742,6 +781,8 @@ def register_generation_tools(
             model_checker=model_checker,
             ctx=ctx,
             partial_execution_targets=partial_execution_targets,
+            policy_engine=policy_engine,
+            policy_arguments={"workflow": wf},
         )
 
     tool_fns["comfyui_run_workflow_stream"] = comfyui_run_workflow_stream
@@ -794,6 +835,16 @@ def register_generation_tools(
             model_checker=model_checker,
             inspect_extra={"prompt": prompt, "width": width, "height": height},
             ctx=ctx,
+            policy_engine=policy_engine,
+            policy_arguments={
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "width": width,
+                "height": height,
+                "steps": steps,
+                "cfg": cfg,
+                "model": model,
+            },
         )
 
     tool_fns["comfyui_generate_image"] = comfyui_generate_image
@@ -1043,6 +1094,16 @@ def register_generation_tools(
             stream_events=False,
             inspect_extra={"image": clean_image, "prompt": prompt, "strength": strength},
             ctx=ctx,
+            policy_engine=policy_engine,
+            policy_arguments={
+                "image": clean_image,
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "strength": strength,
+                "steps": steps,
+                "cfg": cfg,
+                "model": model,
+            },
         )
 
     tool_fns["comfyui_transform_image"] = comfyui_transform_image
@@ -1106,6 +1167,17 @@ def register_generation_tools(
             stream_events=False,
             inspect_extra={"image": clean_image, "mask": clean_mask, "prompt": prompt},
             ctx=ctx,
+            policy_engine=policy_engine,
+            policy_arguments={
+                "image": clean_image,
+                "mask": clean_mask,
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "strength": strength,
+                "steps": steps,
+                "cfg": cfg,
+                "model": model,
+            },
         )
 
     tool_fns["comfyui_inpaint_image"] = comfyui_inpaint_image
@@ -1152,6 +1224,8 @@ def register_generation_tools(
             stream_events=False,
             inspect_extra={"image": clean_image, "upscale_model": upscale_model},
             ctx=ctx,
+            policy_engine=policy_engine,
+            policy_arguments={"image": clean_image, "upscale_model": upscale_model},
         )
 
     tool_fns["comfyui_upscale_image"] = comfyui_upscale_image

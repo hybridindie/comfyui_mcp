@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.policy import PolicyEngine
 from comfyui_mcp.security.inspector import WorkflowInspector
 from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.rate_limit import RateLimiter
@@ -36,6 +37,7 @@ _read_limiter: RateLimiter | None = None
 _workflow_limiter: RateLimiter | None = None
 _generation_limiter: RateLimiter | None = None
 _file_limiter: RateLimiter | None = None
+_policy_engine: PolicyEngine | None = None
 
 
 def configure_dependencies(
@@ -49,10 +51,12 @@ def configure_dependencies(
     workflow_limiter: RateLimiter,
     generation_limiter: RateLimiter,
     file_limiter: RateLimiter,
+    policy_engine: PolicyEngine | None = None,
 ) -> None:
     """Populate the module-level singleton slots. Called once at startup."""
     global _client, _audit, _inspector, _sanitizer, _model_checker
     global _read_limiter, _workflow_limiter, _generation_limiter, _file_limiter
+    global _policy_engine
     _client = client
     _audit = audit
     _inspector = inspector
@@ -62,12 +66,14 @@ def configure_dependencies(
     _workflow_limiter = workflow_limiter
     _generation_limiter = generation_limiter
     _file_limiter = file_limiter
+    _policy_engine = policy_engine
 
 
 def reset_dependencies() -> None:
     """Clear the singleton slots. For test isolation between modules."""
     global _client, _audit, _inspector, _sanitizer, _model_checker
     global _read_limiter, _workflow_limiter, _generation_limiter, _file_limiter
+    global _policy_engine
     _client = None
     _audit = None
     _inspector = None
@@ -77,6 +83,7 @@ def reset_dependencies() -> None:
     _workflow_limiter = None
     _generation_limiter = None
     _file_limiter = None
+    _policy_engine = None
 
 
 def get_client() -> ComfyUIClient:
@@ -140,3 +147,10 @@ def get_file_limiter() -> RateLimiter:
     if _file_limiter is None:
         raise RuntimeError("Dependencies not configured — call configure_dependencies() first")
     return _file_limiter
+
+
+def get_policy_engine() -> PolicyEngine:
+    """Resolve the policy engine singleton built from ``security.profiles``."""
+    if _policy_engine is None:
+        raise RuntimeError("Dependencies not configured — call configure_dependencies() first")
+    return _policy_engine

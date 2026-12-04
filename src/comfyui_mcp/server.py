@@ -18,6 +18,7 @@ from comfyui_mcp.dependencies import configure_dependencies
 from comfyui_mcp.middleware import build_middleware_stack
 from comfyui_mcp.model_manager import ModelManagerDetector
 from comfyui_mcp.node_manager import ComfyUIManagerDetector
+from comfyui_mcp.policy import PolicyEngine
 from comfyui_mcp.progress import WebSocketProgress
 from comfyui_mcp.prompts import register_prompts
 from comfyui_mcp.resources import register_resources
@@ -95,6 +96,19 @@ def _create_path_sanitizer(settings: Settings) -> PathSanitizer:
         allowed_extensions=settings.security.allowed_extensions,
         max_size_mb=settings.security.max_upload_size_mb,
         allowed_media_extensions=settings.security.allowed_media_extensions,
+    )
+
+
+def _create_policy_engine(settings: Settings) -> PolicyEngine:
+    """Build the policy engine from the configured security profiles.
+
+    ``SecuritySettings`` materialises a legacy ``default`` profile when the
+    config has no ``profiles`` block, so an existing configuration keeps its
+    previous behaviour (AC5).
+    """
+    return PolicyEngine(
+        profiles=settings.security.profiles,
+        default_profile=settings.security.default_profile,
     )
 
 
@@ -264,6 +278,7 @@ def _register_all_tools(
     model_search_settings: ModelSearchSettings,
     search_http: httpx.AsyncClient,
     node_manager: ComfyUIManagerDetector,
+    policy_engine: PolicyEngine | None = None,
 ) -> None:
     """Register all MCP tool groups with their dependencies."""
     register_discovery_tools(server, client, audit, rate_limiters["read"], sanitizer, node_auditor)
@@ -297,6 +312,7 @@ def _register_all_tools(
         progress=progress,
         model_checker=model_checker,
         sanitizer=sanitizer,
+        policy_engine=policy_engine,
     )
     register_workflow_tools(server, client, audit, rate_limiters["read"], inspector, sanitizer)
     register_model_tools(
@@ -346,6 +362,7 @@ def _build_server(
     sanitizer = _create_path_sanitizer(settings)
     node_auditor = NodeAuditor()
     rate_limiters = _create_rate_limiters(settings)
+    policy_engine = _create_policy_engine(settings)
 
     # Node management dependencies
     node_manager = ComfyUIManagerDetector(client)
@@ -377,6 +394,7 @@ def _build_server(
         workflow_limiter=rate_limiters["workflow"],
         generation_limiter=rate_limiters["generation"],
         file_limiter=rate_limiters["file"],
+        policy_engine=policy_engine,
     )
 
     server_kwargs: dict = {
@@ -438,6 +456,7 @@ def _build_server(
         model_search_settings=settings.model_search,
         search_http=search_http,
         node_manager=node_manager,
+        policy_engine=policy_engine,
     )
 
     _apply_tool_profile(server, settings.tools.profile)
@@ -450,6 +469,8 @@ def _build_server(
         audit=audit,
         rate_limiters=rate_limiters,
         tool_categories=_TOOL_CATEGORIES,
+        policy_engine=policy_engine,
+        default_profile=settings.security.default_profile,
     ):
         server.add_middleware(mw)
 

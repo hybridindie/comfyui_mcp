@@ -1510,3 +1510,242 @@ class TestConvenienceTools:
         )
         with pytest.raises(PathValidationError, match="null"):
             await tools["comfyui_transform_image"](image="evil\x00.png", prompt="p")
+
+
+class TestPolicyEnforcement:
+    """Policy decisions are evaluated and audited on the submission path."""
+
+    @staticmethod
+    def _read_audit(tmp_path):
+        path = tmp_path / "audit.log"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    @staticmethod
+    def _engine(*, denied=None, approval=None, mode="enforce", paid=False, allowed=None):
+        from comfyui_mcp.policy import PolicyEngine, PolicyProfile
+
+        return PolicyEngine(
+            {
+                "default": PolicyProfile(
+                    name="strict",
+                    mode=mode,
+                    allowed_nodes=list(allowed or []),
+                    denied_nodes=list(denied or []),
+                    require_approval_nodes=list(approval or []),
+                    allow_paid_nodes=paid,
+                )
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "tool_name,kwargs",
+        [
+            (
+                "comfyui_run_workflow",
+                {"workflow": json.dumps({"1": {"class_type": "DeniedNode", "inputs": {}}})},
+            ),
+            (
+                "comfyui_run_workflow_stream",
+                {"workflow": json.dumps({"1": {"class_type": "DeniedNode", "inputs": {}}})},
+            ),
+            ("comfyui_generate_image", {"prompt": "a cat"}),
+            ("comfyui_transform_image", {"image": "input.png", "prompt": "a cat"}),
+            (
+                "comfyui_inpaint_image",
+                {"image": "input.png", "mask": "mask.png", "prompt": "a cat"},
+            ),
+            ("comfyui_upscale_image", {"image": "input.png"}),
+        ],
+        ids=[
+            "run_workflow",
+            "run_workflow_stream",
+            "generate_image",
+            "transform_image",
+            "inpaint_image",
+            "upscale_image",
+        ],
+    )
+    async def test_deny_blocks_before_post_prompt_for_every_tool(
+        self, tmp_path, components, tool_name, kwargs
+    ):
+        from fastmcp.exceptions import ToolError
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        engine = self._engine(denied=["DeniedNode", "KSampler", "UpscaleModelLoader"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+
+        with pytest.raises(ToolError, match="denied by policy"):
+            await tools[tool_name](**kwargs)
+
+        assert not respx.calls, f"{tool_name} reached POST /prompt despite deny"
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        assert len(records) == 1
+        extra = records[0]["extra"]
+        assert extra["decision"] == "deny"
+        assert extra["profile"] == "strict"
+        assert extra["rule"].startswith("denied_node:")
+
+    @respx.mock
+    async def test_allow_is_audited_with_profile_and_rule(self, tmp_path, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "ok-001"})
+        )
+        engine = self._engine()
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        result = await tools["comfyui_run_workflow"](
+            workflow=json.dumps({"1": {"class_type": "KSampler", "inputs": {}}})
+        )
+        assert result["status"] == "submitted"
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        assert len(records) == 1
+        extra = records[0]["extra"]
+        assert extra["decision"] == "allow"
+        assert extra["profile"] == "strict"
+        assert extra["rule"] == "default_allow"
+
+    async def test_spend_budget_denial_names_paid_node_rule(self, tmp_path, components):
+        from fastmcp.exceptions import ToolError
+
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "never"})
+        )
+        engine = self._engine()  # allow_paid_nodes=False
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        workflow = {"1": {"class_type": "OpenAIDalle2", "inputs": {"prompt": "a cat"}}}
+        with pytest.raises(ToolError, match="denied by policy"):
+            await tools["comfyui_run_workflow"](workflow=json.dumps(workflow))
+        assert not respx.calls
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        assert records[0]["extra"]["rule"] == "paid_node:OpenAIDalle2"
+
+    @respx.mock
+    async def test_require_approval_is_recorded(self, tmp_path, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "approval-001"})
+        )
+        engine = self._engine(approval=["KSampler"])
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        await tools["comfyui_generate_image"](prompt="a cat")
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        assert records[0]["extra"]["decision"] == "require_approval"
+        assert records[0]["extra"]["rule"] == "require_approval_node:KSampler"
+
+    @respx.mock
+    async def test_audit_mode_downgrades_deny_like_legacy_config(self, tmp_path, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "legacy-001"})
+        )
+        engine = self._engine(denied=["KSampler"], mode="audit")
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        result = await tools["comfyui_run_workflow"](
+            workflow=json.dumps({"1": {"class_type": "KSampler", "inputs": {}}})
+        )
+        assert result["status"] == "submitted"
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        extra = records[0]["extra"]
+        assert extra["decision"] == "allow"
+        assert extra["rule"] == "denied_node:KSampler"
+
+    @respx.mock
+    async def test_policy_audit_redacts_sensitive_arguments(self, tmp_path, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "redact-001"})
+        )
+        engine = self._engine()
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp,
+            client,
+            audit,
+            limiter,
+            inspector,
+            sanitizer=sanitizer,
+            policy_engine=engine,
+        )
+        workflow = {
+            "1": {
+                "class_type": "KSampler",
+                "inputs": {"api_key": "sk-live-secret", "token": "tok-secret", "steps": 20},
+            }
+        }
+        await tools["comfyui_run_workflow"](workflow=json.dumps(workflow))
+
+        raw = (tmp_path / "audit.log").read_text()
+        assert "sk-live-secret" not in raw
+        assert "tok-secret" not in raw
+        records = [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]
+        inputs = records[0]["extra"]["arguments"]["workflow"]["1"]["inputs"]
+        assert "api_key" not in inputs
+        assert "token" not in inputs
+        assert inputs["steps"] == 20
+
+    @respx.mock
+    async def test_no_engine_preserves_existing_behavior(self, tmp_path, components):
+        client, audit, limiter, inspector, sanitizer = components
+        respx.post("http://test:8188/prompt").mock(
+            return_value=httpx.Response(200, json={"prompt_id": "plain-001"})
+        )
+        mcp = FastMCP("test")
+        tools = register_generation_tools(
+            mcp, client, audit, limiter, inspector, sanitizer=sanitizer
+        )
+        result = await tools["comfyui_run_workflow"](
+            workflow=json.dumps({"1": {"class_type": "KSampler", "inputs": {}}})
+        )
+        assert result["status"] == "submitted"
+        assert not [r for r in self._read_audit(tmp_path) if r.get("action") == "policy_decision"]

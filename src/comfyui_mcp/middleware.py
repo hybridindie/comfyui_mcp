@@ -26,6 +26,7 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 
 from comfyui_mcp.audit import AuditLogger, _redact_sensitive
+from comfyui_mcp.policy import PolicyDecision, PolicyEngine
 from comfyui_mcp.security.rate_limit import RateLimiter, RateLimitError
 
 # The default category for a tool not in tool_categories. "read" is the
@@ -44,6 +45,95 @@ def _caller_identity() -> str:
     except Exception:  # identity is best-effort, never fatal
         return ""
     return (getattr(token, "client_id", "") or "") if token is not None else ""
+
+
+class PolicyMiddleware(Middleware):
+    """Expose the active policy profile to every tool call.
+
+    The submission path receives the :class:`PolicyEngine` directly (injected
+    through ``register_generation_tools``); this middleware makes the same
+    engine and the active profile name reachable from any tool through the
+    request-scoped FastMCP context state, and centralises the redacted
+    ``policy_decision`` audit record.
+    """
+
+    ENGINE_STATE_KEY = "policy_engine"
+    PROFILE_STATE_KEY = "policy_profile"
+
+    def __init__(
+        self,
+        *,
+        audit: AuditLogger,
+        policy_engine: PolicyEngine,
+        default_profile: str = "default",
+    ) -> None:
+        self._audit = audit
+        self._policy_engine = policy_engine
+        self._default_profile = default_profile
+
+    @property
+    def policy_engine(self) -> PolicyEngine:
+        """The engine shared with the submission path."""
+        return self._policy_engine
+
+    @property
+    def active_profile(self) -> str:
+        """The profile bound to this server target."""
+        return self._default_profile
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next):
+        # Publish the engine and active profile on the request-scoped context
+        # so any tool can resolve them with ``ctx.get_state(...)``. The state
+        # lives for the duration of the request only.
+        fastmcp_context = context.fastmcp_context
+        if fastmcp_context is not None:
+            try:
+                has_session = bool(fastmcp_context.session_id)
+            except AttributeError:
+                # Test contexts implement set_state without a session_id.
+                has_session = True
+            except RuntimeError:
+                # Calls made outside an MCP session (e.g. the hidden-tool
+                # profile test) cannot carry request state; skip publishing it.
+                has_session = False
+            if has_session:
+                await fastmcp_context.set_state(
+                    self.ENGINE_STATE_KEY, self._policy_engine, serializable=False
+                )
+                await fastmcp_context.set_state(
+                    self.PROFILE_STATE_KEY, self._default_profile, serializable=False
+                )
+        return await call_next(context)
+
+    async def audit_decision(
+        self,
+        *,
+        tool: str,
+        decision: PolicyDecision,
+        arguments: dict[str, object] | None = None,
+    ) -> None:
+        """Record a policy decision with sensitive arguments redacted.
+
+        Callers own the decision (the submission path evaluates the workflow);
+        this helper guarantees the audit shape — profile, rule, decision and
+        node types — and never writes a secret from the tool arguments.
+        """
+        redacted: dict[str, object] = (
+            _redact_sensitive(dict(arguments)) if isinstance(arguments, dict) else {}
+        )
+        await self._audit.async_log(
+            tool=tool,
+            action="policy_decision",
+            nodes_used=decision.node_types,
+            extra={
+                "decision": decision.decision,
+                "profile": decision.profile,
+                "rule": decision.rule,
+                "node_types": decision.node_types,
+                "warnings": decision.warnings,
+                "arguments": redacted,
+            },
+        )
 
 
 class SecurityMiddleware(Middleware):
@@ -170,6 +260,8 @@ def build_middleware_stack(
     audit: AuditLogger,
     rate_limiters: dict[str, RateLimiter],
     tool_categories: dict[str, str],
+    policy_engine: PolicyEngine | None = None,
+    default_profile: str = "default",
 ) -> list[Middleware]:
     """Build the ordered middleware stack for the server.
 
@@ -195,10 +287,23 @@ def build_middleware_stack(
     from fastmcp.server.middleware.logging import StructuredLoggingMiddleware
     from fastmcp.server.middleware.response_limiting import ResponseLimitingMiddleware
 
+    policy_middleware: list[Middleware] = []
+    if policy_engine is not None:
+        # Runs after SecurityMiddleware (rate limit + entry audit) and before
+        # the built-ins so the active profile is available to the tool body.
+        policy_middleware.append(
+            PolicyMiddleware(
+                audit=audit,
+                policy_engine=policy_engine,
+                default_profile=default_profile,
+            )
+        )
+
     return [
         SecurityMiddleware(
             audit=audit, rate_limiters=rate_limiters, tool_categories=tool_categories
         ),
+        *policy_middleware,
         ResponseCachingMiddleware(
             call_tool_settings=CallToolSettings(
                 included_tools=[
