@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 
 from comfyui_mcp.approvals import ApprovalStore
 from comfyui_mcp.audit import AuditLogger
-from comfyui_mcp.client import ComfyUIClient
+from comfyui_mcp.client import ComfyUIClient, TargetClientPool
 from comfyui_mcp.config import ModelSearchSettings, Settings, load_settings
 from comfyui_mcp.dependencies import configure_dependencies
 from comfyui_mcp.middleware import build_middleware_stack
@@ -362,7 +362,10 @@ def _build_server(
 
     auth_provider = _build_auth_provider(settings)
 
-    client = _create_client(settings)
+    # One client per configured target; the pool's default client backs every
+    # existing tool until target routing lands in a later story.
+    client_pool = TargetClientPool(settings.target_registry)
+    client = client_pool.default()
     audit = _create_audit_logger(settings)
     inspector = _create_workflow_inspector(settings)
     sanitizer = _create_path_sanitizer(settings)
@@ -401,6 +404,7 @@ def _build_server(
         generation_limiter=rate_limiters["generation"],
         file_limiter=rate_limiters["file"],
         policy_engine=policy_engine,
+        client_pool=client_pool,
     )
 
     server_kwargs: dict = {
@@ -417,7 +421,13 @@ def _build_server(
             "lifecycle, prefer the `comfy` CLI; this server is for policy, audit, and "
             "URL-based access."
         ),
-        "lifespan": functools.partial(_lifespan, audit=audit),
+        "lifespan": functools.partial(
+            _lifespan,
+            audit=audit,
+            pool=client_pool,
+            client=client,
+            search_http=search_http,
+        ),
         # Phase 3: mask internal error details from clients — only ToolError
         # messages (which we control) include details. Generic exceptions get
         # a masked message rather than an internal traceback.
@@ -494,18 +504,30 @@ def _build_server(
 
 
 @contextlib.asynccontextmanager
-async def _lifespan(app: FastMCP, *, audit: AuditLogger | None = None) -> AsyncIterator[None]:
+async def _lifespan(
+    app: FastMCP,
+    *,
+    audit: AuditLogger | None = None,
+    pool: TargetClientPool | None = None,
+    client: ComfyUIClient | None = None,
+    search_http: httpx.AsyncClient | None = None,
+) -> AsyncIterator[None]:
     """Manage async resource lifecycle for the MCP server.
 
     On startup, record the ComfyUI server's feature flags once into the audit
     trail (action=server_features) so runs against capability-differing
     servers are distinguishable in the audit log. Failures are non-fatal:
     the server still serves tools when /features is unreachable.
+
+    On shutdown, close every per-target client in the pool plus the model
+    search client. A missing bound argument falls back to the module-level
+    singletons so direct ``_lifespan(None)`` calls keep working.
     """
+    startup_client = client if client is not None else globals().get("_client")
     try:
-        if audit is not None:
+        if audit is not None and startup_client is not None:
             try:
-                features = await _client.get_features()
+                features = await startup_client.get_features()
                 await audit.async_log(
                     tool="server", action="server_features", extra={"features": features}
                 )
@@ -516,10 +538,16 @@ async def _lifespan(app: FastMCP, *, audit: AuditLogger | None = None) -> AsyncI
                 )
         yield
     finally:
-        with contextlib.suppress(Exception):
-            await _client.close()
-        with contextlib.suppress(Exception):
-            await _search_http.aclose()
+        if pool is not None:
+            with contextlib.suppress(Exception):
+                await pool.aclose()
+        if startup_client is not None:
+            with contextlib.suppress(Exception):
+                await startup_client.close()
+        http_client = search_http if search_http is not None else globals().get("_search_http")
+        if http_client is not None:
+            with contextlib.suppress(Exception):
+                await http_client.aclose()
 
 
 # Module-level server instance for import and CLI use

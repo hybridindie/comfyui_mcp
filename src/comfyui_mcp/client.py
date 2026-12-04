@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import time
 import uuid
+from collections.abc import Iterable, Mapping
 from urllib.parse import urlencode
 
 import httpx
+
+from comfyui_mcp.targets import TargetAuth, TargetConfig, TargetRegistry
+
+_REDACTED = "***"
 
 _ALLOWED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH"})
 _IDEMPOTENT_HTTP_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE"})
@@ -37,6 +43,53 @@ def _validate_path_segment(value: str, *, label: str = "value") -> str:
     return value
 
 
+def build_auth_headers(auth: TargetAuth) -> dict[str, str]:
+    """Map a target's auth configuration to request headers.
+
+    ``bearer`` yields ``Authorization: Bearer <token>``; ``basic`` yields
+    ``Authorization: Basic <base64(user:password)>``. ``none`` (or an auth with
+    no usable credential material) yields no headers. Validation errors never
+    echo the credential material.
+    """
+    if auth.type == "bearer":
+        if not auth.token:
+            raise ValueError("bearer auth requires a token")
+        return {"Authorization": f"Bearer {auth.token}"}
+    if auth.type == "basic":
+        if not auth.username:
+            raise ValueError("basic auth requires a username")
+        raw = f"{auth.username}:{auth.password or ''}".encode()
+        encoded = base64.b64encode(raw).decode("ascii")
+        return {"Authorization": f"Basic {encoded}"}
+    return {}
+
+
+def _auth_secret_values(auth: TargetAuth, headers: Mapping[str, str]) -> tuple[str, ...]:
+    """Every representation of the credentials that must never be rendered."""
+    values = [auth.token, auth.username, auth.password, *headers.values()]
+    return tuple(value for value in values if value)
+
+
+def _redact(text: str, secrets: Iterable[str]) -> str:
+    """Replace every credential substring in ``text`` with a fixed marker."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, _REDACTED)
+    return text
+
+
+class TargetRequestError(RuntimeError):
+    """A transport failure against a named target, with secrets redacted.
+
+    The original ``httpx`` exception is preserved as ``__cause__`` so callers
+    that need the underlying error can still inspect it.
+    """
+
+    def __init__(self, target_name: str, message: str) -> None:
+        self.target_name = target_name
+        super().__init__(f"target {target_name!r} request failed: {message}")
+
+
 class ComfyUIClient:
     _OBJECT_INFO_TTL = 300.0
     _FEATURES_TTL = 300.0
@@ -48,10 +101,19 @@ class ComfyUIClient:
         timeout_read: int = 300,
         tls_verify: bool = True,
         max_retries: int = 3,
+        *,
+        headers: Mapping[str, str] | None = None,
+        target_name: str | None = None,
+        redact_values: Iterable[str] = (),
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = httpx.Timeout(connect=timeout_connect, read=timeout_read, write=30, pool=30)
         self._tls_verify = tls_verify
+        # Copy so callers can never mutate another client's headers through a
+        # shared mapping (one target's credentials must not leak into another).
+        self._headers = dict(headers or {})
+        self._target_name = target_name
+        self._redact_values = tuple(redact_values)
         self._client: httpx.AsyncClient | None = None
         self._max_retries = max_retries
         self._init_lock = asyncio.Lock()
@@ -65,6 +127,16 @@ class ComfyUIClient:
         """Return the base URL for the ComfyUI server."""
         return self._base_url
 
+    @property
+    def target_name(self) -> str | None:
+        """The configured target this client talks to, if any."""
+        return self._target_name
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """A copy of the configured request headers (never a shared mapping)."""
+        return dict(self._headers)
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is not None:
             return self._client
@@ -74,6 +146,7 @@ class ComfyUIClient:
                     base_url=self._base_url,
                     timeout=self._timeout,
                     verify=self._tls_verify,
+                    headers=dict(self._headers),
                 )
         return self._client
 
@@ -102,12 +175,30 @@ class ComfyUIClient:
                     continue
                 r.raise_for_status()
                 return r
+            except httpx.HTTPStatusError as e:
+                if self._target_name is None:
+                    raise
+                # Preserve the exception type (callers branch on status_code)
+                # while naming the target and redacting the request URL.
+                raise httpx.HTTPStatusError(
+                    _redact(
+                        f"target {self._target_name!r} request failed: {e}",
+                        self._redact_values,
+                    ),
+                    request=e.request,
+                    response=e.response,
+                ) from e
             except httpx.RequestError as e:
                 last_exception = e
                 if attempt < self._max_retries - 1:
                     await asyncio.sleep(0.5 * (attempt + 1))
                 continue
-        raise last_exception or RuntimeError("Request failed")
+        if last_exception is None:
+            raise RuntimeError("Request failed")
+        if self._target_name is not None:
+            message = _redact(str(last_exception), self._redact_values)
+            raise TargetRequestError(self._target_name, message) from last_exception
+        raise last_exception
 
     async def close(self) -> None:
         if self._client is not None:
@@ -662,3 +753,73 @@ class ComfyUIClient:
         if isinstance(payload, dict):
             return payload
         raise TypeError("Unexpected response payload for /model-manager/download/{task_id}")
+
+
+def create_target_client(target: TargetConfig) -> ComfyUIClient:
+    """Build an isolated :class:`ComfyUIClient` for one configured target.
+
+    Auth headers are computed once per client, so no two targets share (or can
+    mutate) the same header mapping.
+    """
+    headers = build_auth_headers(target.auth)
+    return ComfyUIClient(
+        base_url=target.url,
+        timeout_connect=target.timeout_connect,
+        timeout_read=target.timeout_read,
+        tls_verify=target.tls_verify,
+        headers=headers,
+        target_name=target.name,
+        redact_values=_auth_secret_values(target.auth, headers),
+    )
+
+
+class TargetClientPool:
+    """One lazily-created :class:`ComfyUIClient` per configured target.
+
+    The pool itself never makes requests; it only owns client lifetimes. A
+    failure against one target leaves every other client untouched, and
+    ``aclose()`` closes them all (best-effort, so one bad close cannot strand
+    the rest).
+    """
+
+    def __init__(self, registry: TargetRegistry) -> None:
+        self._registry = registry
+        self._clients: dict[str, ComfyUIClient] = {}
+
+    @property
+    def registry(self) -> TargetRegistry:
+        """The target registry this pool was built from."""
+        return self._registry
+
+    def get(self, name: str) -> ComfyUIClient:
+        """Return the client for ``name``, creating it on first use."""
+        client = self._clients.get(name)
+        if client is None:
+            target = self._registry.require(name)
+            client = create_target_client(target)
+            self._clients[name] = client
+        return client
+
+    def default(self) -> ComfyUIClient:
+        """Return the client for the registry's default target."""
+        return self.get(self._registry.default_name)
+
+    def names(self) -> list[str]:
+        """Target names with a client already created, in creation order."""
+        return list(self._clients)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._clients
+
+    def __len__(self) -> int:
+        return len(self._clients)
+
+    async def aclose(self) -> None:
+        """Close every created client. Safe to call more than once."""
+        clients = list(self._clients.values())
+        self._clients.clear()
+        if clients:
+            await asyncio.gather(
+                *(client.close() for client in clients),
+                return_exceptions=True,
+            )
