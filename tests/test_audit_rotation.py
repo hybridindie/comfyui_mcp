@@ -24,12 +24,12 @@ def _write(logger: AuditLogger, count: int) -> None:
 class TestRotation:
     def test_rotates_when_threshold_is_crossed(self, tmp_path):
         path = tmp_path / "audit.log"
-        logger = AuditLogger(path, max_bytes=400, backup_count=2)
+        logger = AuditLogger(path, max_bytes=800, backup_count=2)
 
         _write(logger, 6)
 
         assert (tmp_path / "audit.log.1").exists()
-        assert path.stat().st_size <= 400
+        assert path.stat().st_size <= 800
         assert all(record["tool"] == "t" for record in _records(path))
         assert all(record["tool"] == "t" for record in _records(tmp_path / "audit.log.1"))
 
