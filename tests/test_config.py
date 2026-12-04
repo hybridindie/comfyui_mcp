@@ -517,3 +517,86 @@ class TestMultiTargetSettings:
 
         with pytest.raises(ValueError, match="must match"):
             load_settings(config_path=config_file)
+
+
+class TestValidationErrorsDoNotLeakSecrets:
+    """Nested validation failures on the startup path must not echo secrets.
+
+    ``hide_input_in_errors`` is per-model, so the leaf models alone are not
+    enough: ``Settings`` re-renders a child failure with its raw input unless it
+    opts out too.
+    """
+
+    def test_load_settings_url_userinfo_is_not_echoed(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets": {
+                        "default": {"url": "http://user:sup3rsecret@host:8188"},
+                    },
+                }
+            )
+        )
+
+        with pytest.raises(ValueError) as excinfo:
+            load_settings(config_path=config_file)
+
+        assert "must not contain credentials" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)
+
+    def test_load_settings_basic_auth_password_is_not_echoed(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "targets": {
+                        "default": {
+                            "url": "https://secure.example.com",
+                            "auth": {"type": "basic", "password": "sup3rsecret"},
+                        },
+                    },
+                }
+            )
+        )
+
+        with pytest.raises(ValueError) as excinfo:
+            load_settings(config_path=config_file)
+
+        assert "username" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)
+
+    def test_settings_targets_url_userinfo_is_not_echoed(self):
+        with pytest.raises(ValueError) as excinfo:
+            Settings(targets={"default": {"url": "http://user:sup3rsecret@host:8188"}})
+
+        assert "must not contain credentials" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)
+
+    def test_settings_targets_basic_auth_password_is_not_echoed(self):
+        with pytest.raises(ValueError) as excinfo:
+            Settings(
+                targets={
+                    "default": {
+                        "url": "https://secure.example.com",
+                        "auth": {"type": "basic", "password": "sup3rsecret"},
+                    },
+                }
+            )
+
+        assert "username" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)
+
+    def test_settings_legacy_comfyui_url_userinfo_is_not_echoed(self):
+        with pytest.raises(ValueError) as excinfo:
+            Settings(comfyui={"url": "ftp://user:sup3rsecret@host:8188"})
+
+        assert "http or https" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)
+
+    def test_comfyui_settings_url_userinfo_is_not_echoed(self):
+        with pytest.raises(ValueError) as excinfo:
+            ComfyUISettings(url="ftp://user:sup3rsecret@host:8188")
+
+        assert "http or https" in str(excinfo.value)
+        assert "sup3rsecret" not in str(excinfo.value)

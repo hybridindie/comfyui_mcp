@@ -80,6 +80,10 @@ _DEFAULT_ALLOWED_MODEL_EXTENSIONS = [".safetensors", ".ckpt", ".pt", ".pth", ".b
 
 
 class ComfyUISettings(BaseModel):
+    # A malformed URL can carry ``user:password@host`` userinfo; never echo the
+    # raw input in a validation error.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     url: str = "http://127.0.0.1:8188"
     external_url: str | None = None
     tls_verify: bool = True
@@ -320,6 +324,12 @@ class TasksSettings(BaseModel):
 
 
 class Settings(BaseModel):
+    # Pydantic's ``hide_input_in_errors`` is per-model, so a nested
+    # ``TargetConfig``/``TargetAuth`` failure is re-rendered at this level with
+    # its raw input unless ``Settings`` sets it too. Keep credentials out of
+    # any ValidationError raised on the startup path.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     comfyui: ComfyUISettings = ComfyUISettings()
     security: SecuritySettings = SecuritySettings()
     rate_limits: RateLimitSettings = RateLimitSettings()
