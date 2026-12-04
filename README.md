@@ -10,10 +10,12 @@ A secure MCP (Model Context Protocol) server for [ComfyUI](https://github.com/co
 
 ComfyUI now has two first-party MCP servers: the hosted **Comfy Cloud MCP** (`cloud.comfy.org/mcp` — remote HTTP, OAuth, execution on Comfy Cloud GPUs) and the local **[`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp)** (`stdio`, 42 tools, built on `comfy-cli`). The local server is a careful, well-documented wrapper — but it is deliberately a convenience layer, not a policy layer. Its threat model accepts arbitrary workflow execution, unrestricted file access as the user, and lifecycle control by a prompt-injected agent, and it adds no per-call rate limiting or audit trail. Community servers are thinner still and vary in rigor.
 
-This server adds five security layers that neither provides:
+This server adds seven security layers that neither provides:
 
 | Layer | What it does |
 |-------|-------------|
+| **Policy Profiles** | Named `security.profiles` evaluate every workflow submission to `allow`, `deny`, or `require_approval` with a stable deciding rule. Precedence: denied nodes → paid cloud nodes → approval nodes → allowlist. Audit mode records the would-be decision without blocking; enforce mode enforces it. |
+| **Approval Gate** | A `require_approval` decision pauses before `POST /prompt` and asks the human through MCP elicitation. Only an explicit in-time approval proceeds; denial, expiry, or an incapable client fails closed. |
 | **Workflow Inspector** | Parses every workflow before execution, extracts node types, flags dangerous patterns (`eval`, `exec`, `__import__`, `subprocess`). Recurses into subgraph nodes so nested dangerous nodes can't evade inspection. First-party ComfyUI cloud API nodes (Kling, Veo, OpenAI, Gemini, Recraft, etc. — 135 nodes across 16 vendors) are flagged by default for network egress + cost. Warns when a submitted `class_type` has a server-side replacement (`/node_replacements`) and re-inspects the effective node: the replacement class plus its remapped inputs (including server-injected `set_value` constants), for every candidate and inside subgraphs. Replacement targets absent from `/object_info` are flagged as uninspectable, so what executes is vetted, not just what was submitted. Configurable audit-only or enforcement mode. In enforce mode, dangerous-node and suspicious-input warnings **elicit the user** for confirmation before submission; on sessionless 2026-07-28+ connections the gate returns an `InputRequiredResult` and the client retries with the answer. |
 | **Path Sanitizer** | Validates all filenames, subfolders, and URL path segments — blocks path traversal (`../`), null bytes, percent-encoded attacks, absolute paths, and disallowed file extensions. Templated resources (`comfyui://models/{folder}`) also inherit FastMCP 4's built-in path-traversal screening. |
 | **SecurityMiddleware** | Centralized rate-limit checks + entry audit logging across every tool call via the FastMCP 4 `on_call_tool` hook. Sensitive tool arguments (`token`, `password`, `api_key`) are redacted before the audit record is written. |
@@ -384,6 +386,12 @@ are unaffected.
 |------|-------------|
 | `comfyui_get_history` | Browse execution history (read-only). Server-side paging via `limit` (1-100, default 25) and `offset` (no upper bound). Returns `{items, count, offset, limit, has_more, total}`; `total` is only set on the last page (the upstream endpoint does not expose a count). |
 
+### Policy & Audit
+
+| Tool | Description |
+|------|-------------|
+| `comfyui_list_policy_decisions` | List recorded policy decisions (read-only) with optional `profile`, `tool`, and `decision` (`allow`/`deny`/`require_approval`) filters. Paginates with `limit` (1-500, default 50) and `offset`; returns each decision's timestamp, tool, profile, action, decision, and deciding rule. |
+
 ### Model Search & Download
 
 | Tool | Description |
@@ -501,7 +509,7 @@ comfyui:
 
 security:
   mode: "audit"                    # "audit" (log only) or "enforce" (block unapproved)
-  allowed_nodes: []                # Enforce mode: only these nodes can run
+  allowed_nodes: []                # Legacy global allowlist; folded into the default profile
   dangerous_nodes:                 # Always flagged in audit log (showing subset)
     - "Terminal"                   # comfyui-colab: shell via subprocess
     - "interpreter_tool"           # comfyui_LLM_party: exec/eval
@@ -511,6 +519,15 @@ security:
     - "Save Text File"             # was-node-suite: writes arbitrary files
     # ... see config.py _DEFAULT_DANGEROUS_NODES for the full list
   max_upload_size_mb: 50
+  default_profile: "default"       # Profile bound to the implicit default target
+  profiles:                        # Named policy profiles
+    default:
+      mode: "audit"
+      allowed_nodes: []
+      denied_nodes: []
+      require_approval_nodes: []
+      allow_paid_nodes: true
+      max_upload_size_mb: 50
   allowed_extensions:
     - ".png"
     - ".jpg"
@@ -576,6 +593,46 @@ COMFYUI_HTTP_AUTH_ENABLED=true uv run comfyui-mcp-secure
 ```
 
 Clients send `Authorization: Bearer <token>`. The identity label is recorded in the audit log's `identity` field and scopes per-client rate-limit buckets (two identities do not share a quota). Startup fails closed when auth is enabled but none of the configured token variables are set. TLS and OIDC belong at the reverse proxy; this is a static bearer gate, not an identity provider.
+
+### Policy profiles and approvals
+
+`security.profiles` lets an operator define named policies and choose the one
+bound to the implicit default target with `security.default_profile`. Each
+profile supports `mode`, `allowed_nodes`, `denied_nodes`,
+`require_approval_nodes`, `allow_paid_nodes`, and `max_upload_size_mb`:
+
+```yaml
+security:
+  default_profile: "default"
+  profiles:
+    default:
+      mode: "audit"
+      allow_paid_nodes: true
+    locked-down:
+      mode: "enforce"
+      denied_nodes: ["ExecutePython", "Terminal"]
+      require_approval_nodes: ["FluxProUltraImageNode", "OpenAIDalle3"]
+      allow_paid_nodes: false
+```
+
+Every workflow submission gets one decision — `allow`, `deny`, or
+`require_approval` — evaluated in the order denied node → paid cloud node →
+approval node → allowlist. In audit mode a would-be block is recorded as a
+warning and allowed, preserving the non-blocking default. In enforce mode a
+`deny` stops before `POST /prompt`.
+
+A `require_approval` decision creates a pending approval and asks the human
+through MCP elicitation. Only an explicit in-time `true` proceeds; a decline,
+an expiry, or a client that cannot elicit fails closed with nothing submitted.
+The approval timeout defaults to 300 seconds (`DEFAULT_APPROVAL_TIMEOUT_SECONDS`,
+passed as `approval_timeout` when the generation tools are registered) and
+pending approvals are process-local. Review decisions with the
+`comfyui_list_policy_decisions` tool.
+
+**Legacy migration:** a config with no `profiles` block synthesises a `default`
+profile from `security.mode` and `security.allowed_nodes` (with
+`allow_paid_nodes: true`), so existing deployments keep their behaviour and
+audit stays the default. Add `profiles` when you want more than one policy.
 
 ### Environment variables
 
@@ -761,6 +818,25 @@ Sensitive fields (`token`, `password`, `secret`, `api_key`, `authorization`) are
 
 The file rotates at `logging.max_bytes` (default 10 MiB), keeping `logging.backup_count` files (default 5) named `audit.log.1` … `audit.log.N`; set `max_bytes: 0` to disable rotation. Rotation refuses to run through a symlinked backup path.
 
+### Hash chain and verification
+
+New audit records carry `seq`, `prev_hash`, and a SHA-256 `hash` over the
+record's canonical JSON (excluding `hash` itself), so editing or reordering a
+record — or deleting one before the tail — breaks the chain. Older records
+without chain fields are an acceptable legacy prefix. Verify the log after an
+incident or on a schedule:
+
+```bash
+uv run python scripts/verify_audit.py ~/.comfyui-mcp/audit.log
+```
+
+Exit codes: `0` valid, `1` invalid (the first broken line and reason are
+printed), `2` the log could not be read. The verifier recomputes hashes and
+never rewrites the log. Policy decisions (`action: "policy_decision"`) and the
+approval lifecycle (`approval_requested`, `approval_granted`, `approval_denied`,
+`approval_expired`, `approval_unavailable`) are part of the same chain. See
+[the audit log docs](docs/site/security-audit-log.md) for the record shapes.
+
 ## Security
 
 ### Threat model
@@ -899,7 +975,9 @@ flowchart TB
 | Resources | `resources.py` | `@mcp.resource` URIs — models, nodes, queue, system (read-only browsing) |
 | Prompts | `prompts.py` | `@mcp.prompt` workflow-template recipes (txt2img, img2img, inpaint, upscale) |
 | Progress | `progress.py` | WebSocket progress tracking with HTTP polling fallback |
-| Audit | `audit.py` | Structured JSON logging with redaction |
+| Audit | `audit.py` | Structured JSON logging with redaction and hash-chained records |
+| Policy Engine | `policy.py` | Deterministic profile evaluation (`allow` / `deny` / `require_approval`) |
+| Approvals | `approvals.py` | Bounded, expiring in-memory approval store for `require_approval` decisions |
 | Workflow Inspector | `security/inspector.py` | Node type detection, dangerous pattern matching, elicitation gate |
 | Node Auditor | `security/node_auditor.py` | Scans installed nodes for dangerous patterns |
 | Path Sanitizer | `security/sanitizer.py` | Path traversal, extension filtering |
@@ -931,6 +1009,8 @@ src/comfyui_mcp/
 ├── progress.py            # WebSocket progress tracking with HTTP polling fallback
 ├── pagination.py          # Offset-based pagination helper for list tools
 ├── audit.py               # Structured JSON audit logger
+├── approvals.py           # Bounded, expiring pending-approval store
+├── policy.py              # Deterministic policy profile evaluation
 ├── model_manager.py       # Lazy Model Manager detection and validation
 ├── security/
 │   ├── inspector.py       # Workflow node inspection (audit/enforce)

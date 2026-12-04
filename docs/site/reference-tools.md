@@ -85,6 +85,12 @@ the pagination envelope `{items, total, offset, limit, has_more}`.
 |------|-------------|
 | `comfyui_get_history` | Browse execution history (read-only). Server-side paging via `limit` (1–100, default 25) and `offset`. Returns `{items, count, offset, limit, has_more, total}`; `total` is only set on the last page (upstream exposes no count). |
 
+## Policy & audit
+
+| Tool | Description |
+|------|-------------|
+| `comfyui_list_policy_decisions` | List recorded `policy_decision` records (read-only). Filters: `profile` (profile name), `tool` (e.g. `comfyui_run_workflow`), `decision` (`allow`/`deny`/`require_approval`). Pagination uses `limit` (1–500, default 50) and `offset`; the result is `{decisions, count, limit, offset, has_more}` in audit order (oldest first). Each decision carries `timestamp`, `tool`, `profile`, `action`, `decision`, and the deciding `rule`. |
+
 ## Model search & download
 
 > Requires [ComfyUI-Model-Manager](https://github.com/hayden-cn/ComfyUI-Model-Manager)

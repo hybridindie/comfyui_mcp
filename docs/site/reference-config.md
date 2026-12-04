@@ -33,6 +33,15 @@ security:
   dangerous_nodes: []              # Appended to the built-in default list (~150 nodes).
                                    # Always flagged in audit log / enforcement.
                                    # Full built-in list: config.py _DEFAULT_DANGEROUS_NODES
+  default_profile: "default"       # Profile bound to the implicit default target
+  profiles:                        # Named policy profiles (see below)
+    default:
+      mode: "audit"
+      allowed_nodes: []
+      denied_nodes: []
+      require_approval_nodes: []
+      allow_paid_nodes: true
+      max_upload_size_mb: 50
   max_upload_size_mb: 50
   allowed_extensions:
     - ".png"
@@ -111,6 +120,17 @@ tasks:                             # Optional background tasks (FastMCP 4 TasksE
   in audit mode; `on_warning` decides what a remaining warning means
   (`elicit`/`block`/`allow`). Unknown keys are rejected at startup. See
   [enforce mode](./security-enforce-mode.md#declarative-policy).
+- `security.profiles` — named policies, each with `mode`, `allowed_nodes`,
+  `denied_nodes`, `require_approval_nodes`, `allow_paid_nodes`, and
+  `max_upload_size_mb`. A workflow submission is evaluated against the profile
+  selected by `security.default_profile`; the decision (`allow`, `deny`, or
+  `require_approval`) and the deciding rule are written to the audit log.
+  Precedence is denied node → paid node → approval node → allowlist → allow.
+  An empty `allowed_nodes` means "no allowlist restriction"; an empty
+  `denied_nodes` / `require_approval_nodes` means the rule does not fire.
+- `security.default_profile` — the profile bound to the implicit default
+  target. It must name a key in `security.profiles`; the server refuses to
+  start otherwise. The map key and a profile's `name` must match.
 - `security.dangerous_nodes` — *additional* entries; the built-in default
   list always applies. Get candidates via `comfyui_audit_dangerous_nodes`.
 - `security.max_upload_size_mb` — local cap; also cross-checked against the
@@ -134,6 +154,78 @@ tasks:                             # Optional background tasks (FastMCP 4 TasksE
   Hidden tools are neither listed nor callable by name. Prompts/resources are
   unaffected.
 - `tasks.*` — off by default; see [background tasks](./architecture/tasks.md).
+
+## Policy profiles and legacy migration
+
+`security.profiles` is a map of named policies. This minimal example keeps an
+audit-only default and adds an enforced profile that blocks code-execution and
+shell nodes, requires approval for paid cloud nodes, and otherwise allows any
+node:
+
+```yaml
+security:
+  default_profile: "default"
+  profiles:
+    default:
+      mode: "audit"
+      allow_paid_nodes: true
+    locked-down:
+      mode: "enforce"
+      denied_nodes: ["ExecutePython", "Terminal", "KY_Eval_Python"]
+      require_approval_nodes: ["FluxProUltraImageNode", "OpenAIDalle3"]
+      allow_paid_nodes: false
+```
+
+- **Audit mode still records the would-be decision.** A `deny` or
+  `require_approval` rule is downgraded to `allow` with a warning in the audit
+  record, so an audit profile never blocks and never creates a pending
+  approval.
+- **Enforce mode blocks or asks.** A `deny` raises before `POST /prompt`. A
+  `require_approval` creates a pending approval and asks the human; see
+  [enforce mode](./security-enforce-mode.md) for the elicitation details.
+- **`allow_paid_nodes`** controls the first-party ComfyUI cloud API nodes
+  (OpenAI, Gemini, Kling, Veo, and the rest). It defaults to `false` for an
+  explicit profile; the synthesised legacy profile sets it to `true` so
+  existing installations do not start denying paid nodes.
+
+### Legacy migration
+
+A configuration with no `security.profiles` block keeps working unchanged. The
+server synthesises one profile named `default` from the legacy fields:
+
+- `mode` comes from `security.mode`
+- `allowed_nodes` comes from `security.allowed_nodes`
+- `max_upload_size_mb` comes from the global value
+- `allow_paid_nodes` is set to `true` (legacy configs never denied paid nodes
+  on that basis)
+
+To migrate, copy the legacy `mode` / `allowed_nodes` values into
+`profiles.default` and keep `default_profile: "default"`, then add named
+profiles for other targets. Once `profiles` is present, the global `mode` and
+`allowed_nodes` no longer decide policy; `dangerous_nodes`,
+`max_upload_size_mb`, and the extension lists stay global.
+
+A profile also carries `max_upload_size_mb`; upload enforcement in this release
+reads the global `security.max_upload_size_mb`, not the per-profile value.
+
+## Approval flow and timeout
+
+When the active profile returns `require_approval`, the server:
+
+1. records an `approval_requested` audit entry with a generated approval id,
+   the profile, tool, and expiry;
+2. asks the human through MCP elicitation;
+3. proceeds only on an explicit in-time `true`. It records
+   `approval_granted` and then submits. A decline records `approval_denied`; a
+   client that cannot elicit records `approval_unavailable`; an expiry records
+   `approval_expired`. All non-granted paths fail closed — nothing reaches
+   `POST /prompt`.
+
+The approval timeout is `DEFAULT_APPROVAL_TIMEOUT_SECONDS` (300 seconds) and
+can be passed as `approval_timeout` when the generation tools are registered;
+it is not a YAML field in this release. Pending approvals are process-local and
+do not survive a restart — the decision and its outcome remain in the audit
+log. Review decisions with `comfyui_list_policy_decisions`.
 
 Environment variables override any of these — see
 [env vars](reference-env-vars.md).

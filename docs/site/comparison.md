@@ -8,26 +8,49 @@ updated: 2026-11-27
 
 # How it compares
 
+## vs the official ComfyUI MCP server
+
+The official server ([`Comfy-Org/comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp))
+is the reference MCP server for ComfyUI. It trusts the local installation: it
+exposes ComfyUI's API and offers consent prompts at call time, but it leaves
+durable policy and the audit trail to the client. It has no operator profiles,
+no server-side approval gate, and no tamper-evident audit log.
+
+This server keeps the consent path and adds the operator controls:
+
+| | Official `comfy-mcp` | comfyui-mcp-secure |
+|---|---|---|
+| Trust model | Trusts the local install; asks the user for consent per call | Operator-defined policy evaluated before `/prompt` |
+| Policy | No durable operator policy | Named `security.profiles` with allow / deny / require-approval rules for node classes and paid cloud nodes |
+| Approval | Consent prompt only | Enforce profiles can require a human approval; the submission waits for an explicit in-time approval and fails closed on denial or expiry |
+| Audit | Caller's responsibility | JSONL audit log, hash-chained (`seq` / `prev_hash` / `hash`), with `scripts/verify_audit.py` to detect edits and deletions |
+| Legacy config | — | A config without profiles synthesises a `default` profile from the old `mode` / `allowed_nodes` fields |
+
+Pick the official server when consent prompts and a trusted local install are
+enough. Pick this one when an operator must define what may run and prove
+afterwards what did.
+
 ## vs giving the agent raw ComfyUI HTTP
 
 | | Raw ComfyUI API | comfyui-mcp-secure |
 |---|---|---|
 | Dangerous endpoints (`/userdata`, `/free`, `/users`) | Exposed | Never proxied (test-enforced) |
-| Workflow safety | Trusts the client | Inspected server-side; enforce mode elicits the human |
+| Workflow safety | Trusts the client | Inspected server-side; enforce profiles evaluate allow / deny / require-approval before submission |
 | Paths | Raw trust | Sanitized (traversal/null-byte/encoded/extension) |
 | Request volume | Unlimited | Token-bucket per category |
 | API knowledge the agent needs | Full — every endpoint, every quirk | 56 documented tools with typed results |
 | Model-Manager envelope quirks | Yours to handle | Normalized in the client |
 | Progress | Raw WebSocket protocol | Typed progress events + notifications |
+| Audit integrity | Whatever you build | Hash-chained JSONL + verifier |
 
 ## vs a thin community ComfyUI MCP wrapper
 
-Thin wrappers map endpoints 1:1 and call it a day. The difference here is
-**what the server refuses to do**: a thin wrapper forwards `/userdata`
-because it exists; this one treats API surface *selection* as a security
-decision with tests enforcing it. Also: the inspector is workflow-aware
-(parses graphs, warns on `ExecutePython`-class nodes and suspicious
-inputs), not just proxy plumbing.
+Most wrappers map endpoints 1:1 and leave workflow safety, policy, and audit to
+the caller. The difference here is **what the server decides before it calls
+ComfyUI**: API surface *selection* is a security decision with tests enforcing
+it, the inspector is workflow-aware (it parses graphs and warns on
+`ExecutePython`-class nodes and suspicious inputs), and a policy profile can
+deny or pause a submission rather than forwarding it.
 
 ## vs the official Comfy MCP (`comfy-mcp`)
 
@@ -111,8 +134,9 @@ the same ComfyUI instance; both can be open at once.
 
 Server-side, test-pinned enforcement: rate limiting + entry audit on every
 call by middleware, path sanitization on every file op, workflow inspection
-with a curated dangerous-node list of ~150 real nodes plus pattern
-matching, four endpoints never proxied, elicitation-based human
-confirmation in enforce mode, and a whitelist-only system-info tool. The
+with a curated dangerous-node list of ~150 real nodes plus pattern matching,
+four endpoints never proxied, elicitation-based human confirmation, operator
+profiles that evaluate every submission, a bounded approval gate, and a
+hash-chained log verifiable with `scripts/verify_audit.py`. The
 [security model](./security-model.md) details each control; the
 [threat model](./security-threat-model.md) states the assumptions openly.
