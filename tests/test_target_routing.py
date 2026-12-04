@@ -20,6 +20,7 @@ from fastmcp.exceptions import ToolError
 import comfyui_mcp.target_router as target_router_mod
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import TargetClientPool
+from comfyui_mcp.config import Settings
 from comfyui_mcp.middleware import (
     PolicyMiddleware,
     TargetRoutingMiddleware,
@@ -479,6 +480,85 @@ class TestTargetPolicyProfile:
 
             # Selecting the strict target switches the evaluation profile.
             await client.call_tool("comfyui_select_target", {"name": "staging"})
+            with pytest.raises(ToolError, match="denied by policy profile 'strict'"):
+                await client.call_tool("comfyui_run_workflow", {"workflow": workflow})
+
+
+class TestLegacyDefaultProfile:
+    async def test_legacy_default_profile_applies_without_explicit_target_profile(
+        self, tmp_path, rate_limiters, monkeypatch
+    ):
+        """``security.default_profile`` must not be downgraded by a synthesised target.
+
+        A legacy single-target config has no ``targets`` block, so the
+        implicit target never explicitly sets ``policy_profile``. The
+        middleware must fall back to the configured strict profile rather than
+        the target model's ``"default"`` default.
+        """
+        monkeypatch.setattr(target_router_mod, "_http_session_id", lambda: None)
+
+        settings = Settings(
+            security={
+                "default_profile": "strict",
+                "profiles": {
+                    "default": {"mode": "audit", "allow_paid_nodes": True},
+                    "strict": {
+                        "mode": "enforce",
+                        "denied_nodes": ["Terminal"],
+                        "allow_paid_nodes": True,
+                    },
+                },
+            }
+        )
+        target = settings.target_registry.default
+        assert "policy_profile" not in target.model_fields_set
+
+        router = TargetRouter(settings.target_registry)
+        engine = PolicyEngine(
+            settings.security.profiles,
+            default_profile=settings.security.default_profile,
+        )
+        audit = AuditLogger(audit_file=tmp_path / "audit.log")
+        inspector = WorkflowInspector(mode="audit", dangerous_nodes=[])
+
+        mcp = FastMCP("legacy-default-profile-test")
+        register_target_tools(mcp, router)
+
+        @mcp.tool
+        async def comfyui_run_workflow(workflow: str, ctx: Context | None = None) -> dict:
+            return await generation._submit_workflow(
+                wf=json.loads(workflow),
+                tool_name="comfyui_run_workflow",
+                success_message="submitted",
+                wait=False,
+                client=_FakeGenerationClient(),  # type: ignore[arg-type]
+                audit=audit,
+                inspector=inspector,
+                progress=None,
+                ctx=ctx,
+                policy_engine=engine,
+            )
+
+        for middleware in build_middleware_stack(
+            audit=audit,
+            rate_limiters=rate_limiters,
+            tool_categories={},
+            policy_engine=engine,
+            default_profile=settings.security.default_profile,
+            target_router=router,
+        ):
+            mcp.add_middleware(middleware)
+
+        policy_middleware = PolicyMiddleware(
+            audit=audit,
+            policy_engine=engine,
+            default_profile=settings.security.default_profile,
+            target_router=router,
+        )
+        assert policy_middleware.active_profile == "strict"
+
+        workflow = json.dumps({"1": {"class_type": "Terminal", "inputs": {}}})
+        async with Client(mcp) as client:
             with pytest.raises(ToolError, match="denied by policy profile 'strict'"):
                 await client.call_tool("comfyui_run_workflow", {"workflow": workflow})
 

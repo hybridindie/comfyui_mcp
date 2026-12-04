@@ -85,14 +85,21 @@ class PolicyMiddleware(Middleware):
         return self._profile_for_current_target()
 
     def _profile_for_current_target(self) -> str:
-        """The selected target's ``policy_profile``, or the server default."""
+        """The selected target's explicit ``policy_profile``, or the server default.
+
+        ``TargetConfig.policy_profile`` has a model default of ``"default"``,
+        so reading it unconditionally would let a synthesised target (the
+        legacy ``comfyui`` block) silently downgrade an explicitly configured
+        ``security.default_profile``. Only a profile the operator actually set
+        on the target overrides the server default.
+        """
         if self._target_router is None:
             return self._default_profile
         target_name = self._target_router.current_name(self._target_router.bound_session_id)
         target = self._target_router.registry.get(target_name)
-        if target is None or not target.policy_profile:
+        if target is None or "policy_profile" not in target.model_fields_set:
             return self._default_profile
-        return target.policy_profile
+        return target.policy_profile or self._default_profile
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
         # Publish the engine and active profile on the request-scoped context
