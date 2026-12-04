@@ -1,14 +1,14 @@
 ---
 type: reference
 title: "Tools"
-description: "All 56 comfyui_* tools, grouped by module, with parameters and return shapes."
+description: "All 60 comfyui_* tools, grouped by module, with parameters and return shapes."
 created: 2026-10-06
 updated: 2026-11-27
 ---
 
 # Tools
 
-All 56 tools. Generation/workflow/job tools return a uniform envelope
+All 60 tools. Generation/workflow/job tools return a uniform envelope
 (`status`, `prompt_id`, `outputs`, ...) — see the
 [workflow pipeline](./architecture/workflow-pipeline.md). List tools return
 the pagination envelope `{items, total, offset, limit, has_more}`.
@@ -60,6 +60,24 @@ The resource reports the registry default as `selected`; use
 | `comfyui_modify_workflow` | Apply batch operations (`add_node`, `remove_node`, `set_input`, `connect`, `disconnect`) to a workflow. |
 | `comfyui_analyze_workflow` | Structured analysis as a dict (`node_count`, `class_types`, `flow`, `models`, `parameters`, `pipeline`, `prompt_nodes`, `negative_nodes`). Read `pipeline` programmatically; use `summarize_workflow` for human/Mermaid rendering. |
 | `comfyui_validate_workflow` | Validate structure, server compatibility, security, and loop integrity (paired Start/End Loops, no escapes, no accumulate-from-body — mirrors upstream Core Loops validation). |
+| `comfyui_list_workflow_slots` | List every editable slot with a stable address (read-only). Accepts API-format (`{node_id: {class_type, inputs}}`) or UI-export (`{nodes, links, definitions}`) JSON. Optional `node` narrows to one node id, one qualified id (`"105:11"`), or one subgraph instance id (`"105"`). Returns `{format: "api"\|"ui", count, slots}`; each slot has `address` (`node_id`, `field`, `path`, `format`, `qualified_id`), `class_type`, `value`, `value_type`, and `is_link`. Links are reported with `is_link=true` and `value_type="link"`. |
+| `comfyui_set_workflow_slots` | Set slot values by address and return the edited workflow plus a diff and a fresh validation verdict (mutating, rate-limited as a workflow call). `overrides` is a JSON object mapping `"<node_id>:<field>"` (e.g. `"3:steps"`) or `"<instance>:<node_id>:<field>"` (e.g. `"105:11:seed"`) to a value; a JSON array of `{address, value}` objects is accepted as an escape hatch. Works on a deep copy; link inputs cannot be overridden. Returns `{workflow, diff: {changes, count}, validation}` where each change names the address, `class_type`, `old`, and `new`. |
+| `comfyui_diff_workflows` | Structural diff of two workflows (read-only). Both `left` and `right` may be API graphs or UI exports; nodes are matched by qualified id and links are normalised to their origin endpoint before comparison. Returns `{added_nodes, removed_nodes, changed_inputs, changed_links, has_changes}`. Input and link changes are separate, so a seed edit is distinguishable from a rewire; a `class_type` change appears as a removal plus an addition. |
+| `comfyui_repair_workflow` | Apply an explicit, allowlisted fix list to an API-format workflow (mutating, rate-limited as a workflow call). `fixes` is a JSON array of `{code, node_id\|qualified_id\|path, field?\|replacement?}` objects. Allowlisted codes: `missing_required_input` (restores the `object_info` default), `dangling_link` (replaces a link to a missing node with the field default), and `node_replacement` (optional `replacement` class_type, checked against `/node_replacements` when advertised). Returns `{workflow, applied, unfixable, diff, validation}`; unknown or unsafe fixes land in `unfixable` with a reason, missing defaults make a fix unfixable offline, and `validation` is a fresh verdict on the repaired document. `validation` input is accepted for provenance (`""`/`"null"` when absent). |
+
+#### Slot addresses and repair classes
+
+An address is `{node_id, field, path, format, qualified_id}`. `node_id` and
+`field` name the input; `path` holds subgraph instance ids from the outermost
+graph inward; `qualified_id` joins them (`105:11`). The string forms are
+`"<node_id>:<field>"` and `"<instance>:<node_id>:<field>"`. API graphs and UI
+exports share the address shape, and edits always return a deep copy.
+
+Repair never redesigns the graph. Every change must be named by the caller and
+use one of the three allowlisted codes above; anything else is reported under
+`unfixable`, not guessed at. Every slot/repair mutation returns a structural
+diff and a fresh validation of the edited document — a verdict from before the
+change is not reused.
 
 ## Job management
 
