@@ -392,6 +392,47 @@ read-only; it reports the configured default rather than a session selection.
 | `comfyui_modify_workflow` | Apply batch operations (add_node, remove_node, set_input, connect, disconnect) to a workflow. |
 | `comfyui_analyze_workflow` | Return a structured analysis of a workflow as a dict (`node_count`, `class_types`, `flow`, `models`, `parameters`, `pipeline`, `prompt_nodes`, `negative_nodes`). Use this when you want to read fields like `pipeline` programmatically; use `comfyui_summarize_workflow` for a human-readable text or Mermaid rendering. |
 | `comfyui_validate_workflow` | Validate workflow structure, server compatibility, security, and loop integrity (paired Start/End Loops, no escapes, no accumulate-from-body errors — mirrors upstream Core Loops validation). |
+| `comfyui_list_workflow_slots` | List every editable slot with a stable address. Accepts API-format or UI-export JSON; optional `node` filter (node id, qualified id like `105:11`, or subgraph instance id). Returns `{format, count, slots}` where each slot carries `node_id`, `field`, `path`, `format`, `qualified_id`, `value`, `value_type`, and `is_link`. |
+| `comfyui_set_workflow_slots` | Set slot values by address (`"<node_id>:<field>"` or `"<instance>:<node_id>:<field>"` → value) and return the edited workflow plus a `diff` and a **fresh validation** verdict. Works on a deep copy; link inputs are read-only and unknown addresses raise with the offending address named. |
+| `comfyui_diff_workflows` | Structural diff of two workflows (API format or UI export). Reports `added_nodes`, `removed_nodes`, `changed_inputs`, `changed_links` (normalised link endpoints), and `has_changes`, so a seed change is distinguishable from a rewire. |
+| `comfyui_repair_workflow` | Apply an explicit, allowlisted fix list to an API-format workflow. Supported fix codes: `missing_required_input`, `dangling_link`, `node_replacement`. Returns the repaired copy, `applied`, `unfixable` (with reasons), a structural `diff`, and a **fresh validation** verdict. Never redesigns the graph or guesses at unknown fixes. |
+
+### Workflow slots, diff, and repair
+
+Workflow editing is address-based and reviewable:
+
+1. **List** — `comfyui_list_workflow_slots` names every editable input. A slot
+   address is `{node_id, field, path, format, qualified_id}`: `node_id` and
+   `field` identify the input, `path` holds subgraph instance ids, and
+   `qualified_id` joins them (`105:11`). Both API graphs
+   (`{node_id: {class_type, inputs}}`) and UI exports
+   (`{"nodes": [...], "links": [...]}`) produce the same address shape.
+   Link inputs are reported with `is_link=true` / `value_type="link"` — they are
+   wiring, not editable values.
+2. **Set** — `comfyui_set_workflow_slots` takes an address → value object and
+   returns the edited workflow, a `diff`, and a fresh validation result. It
+   deep-copies the input, so a failed override never leaves a half-edited graph.
+3. **Diff** — `comfyui_diff_workflows` compares two documents and separates
+   value changes from link rewiring.
+4. **Validate** — `comfyui_validate_workflow` is the acceptance check before a
+   run. Every mutation must be followed by a fresh validation of the *edited*
+   document; a stale verdict from before the change does not count.
+5. **Repair** — `comfyui_repair_workflow` applies only the fixes the caller names,
+   and only from the allowlist above. Missing defaults come from a live
+   `object_info` snapshot; offline (or with no advertised default) the fix is
+   reported under `unfixable` with a reason instead of being guessed. A
+   `node_replacement` is checked against the server's replacement map when one is
+   advertised. The result always carries a diff plus a fresh validation.
+
+Prefer addressing template slots (`comfyui_create_workflow` +
+`comfyui_set_workflow_slots`) over hand-editing graph JSON: template parameters
+are type-checked and path-sanitized, and the edit still comes back with a diff
+and validation.
+
+The official ComfyUI server also exposes workflow tools, but it asks for consent
+at submission while leaving durable policy and audit to the operator; this
+server adds policy profiles, a server-side approval gate, and the address layer
+above. For the side-by-side, see the comparison page.
 
 ### Job Management
 
