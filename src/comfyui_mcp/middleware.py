@@ -135,6 +135,7 @@ class PolicyMiddleware(Middleware):
             },
         )
 
+
 class SecurityMiddleware(Middleware):
     """Centralized rate limiting + entry audit logging for every tool call.
 
