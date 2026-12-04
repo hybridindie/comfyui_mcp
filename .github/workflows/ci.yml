@@ -10,12 +10,12 @@ permissions:
 
 jobs:
   lint:
-    runs-on: [self-hosted, linux, hybridindie]
+    runs-on: hybridindie-comfyui-mcp-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
       - name: Set up Python
         run: uv python install 3.12
@@ -30,12 +30,12 @@ jobs:
         run: uv run ruff format --check src/ tests/
 
   type-check:
-    runs-on: [self-hosted, linux, hybridindie]
+    runs-on: hybridindie-comfyui-mcp-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
       - name: Set up Python
         run: uv python install 3.12
@@ -47,12 +47,12 @@ jobs:
         run: uv run mypy src/comfyui_mcp/
 
   test:
-    runs-on: [self-hosted, linux, hybridindie]
+    runs-on: hybridindie-comfyui-mcp-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
       - name: Set up Python
         run: uv python install 3.12
@@ -62,3 +62,28 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -v --cov=src/comfyui_mcp --cov-report=term-missing --cov-fail-under=90
+
+  docs:
+    # Build the same site the Pages deploy publishes, so a broken page or
+    # dead nav/sidebar link fails on the PR instead of after merge.
+    # Skipped when this workflow is called by the docker/pypi release jobs.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
+
+      - name: Install docs dependencies
+        working-directory: docs/site
+        run: npm ci
+
+      - name: Build docs (VitePress + llms exports + dead-link check)
+        working-directory: docs/site
+        run: npm run build

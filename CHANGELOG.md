@@ -5,6 +5,125 @@ All notable changes to **comfyui-mcp-secure** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Enforce mode now asks before the server runs third-party code or changes
+server configuration, not only before a workflow runs.
+
+### Added
+
+- Media output retrieval *(#228)*: `comfyui_get_output` fetches video,
+  audio, image, or GIF outputs by URL (default), ComfyUI-relative path, or an
+  inline data URI for small allow-listed media. Inline is capped at 8 MiB and
+  falls back to a URL for oversized or active/unknown content types; read-only
+  output names bypass the upload extension allow-list but keep traversal
+  checks.
+- Video/audio uploads *(#264)*: `comfyui_upload_media` accepts base64 media for
+  VHS/AnimateDiff, video-to-video, and audio-driven workflows. It uses a
+  separate `security.allowed_media_extensions` allowlist (empty disables it),
+  sends the real content type instead of `image/png`, and applies the same
+  traversal, size, rate-limit, and audit controls. `comfyui_upload_image` stays
+  image/JSON-only.
+- Bounded batch generation *(#229)*: `comfyui_generate_batch` renders a
+  prompt x seed matrix (max 8 variants) with one rate-limit token, returns a
+  prompt id per variant, and reports partial failures without hiding the
+  successful submissions.
+- MCP resources for outputs and jobs *(#231)*: `comfyui://outputs` lists
+  recent history files (newest first, bounded to 100) and `comfyui://jobs`
+  returns queue ids plus a recent-history summary (bounded to 20). Both use the
+  read-only limiter and audit record.
+- Doctor diagnostics *(#226, #259)*: config, audit-path, transport/auth,
+  ComfyUI, `/features`, Manager, and Model-Manager checks with pass/warn/fail
+  and a next step for each failure. Run `comfyui-mcp-doctor` from an installed
+  package (`scripts/doctor.py` in a checkout); `--json` for automation.
+- Skills: `edit`, `batch`, `security-review`, and `connect` recipes for the
+  common image-edit, matrix, security-onboarding, and client-setup flows.
+- `scripts/policy_init.py` *(#230)*: turns the audit log into a reviewable
+  `security.allowed_nodes` allowlist, counting each workflow once, excluding
+  dangerous and policy-denied nodes, and flagging allowlist entries that were
+  never observed. `--apply` writes the config and keeps a `.bak`.
+- Tool-surface profile *(#212)*: `tools.profile: "core"` exposes the 25-tool
+  generation/jobs/files/discovery loop and hides history, settings, downloads,
+  node packs, subgraphs, presets, and other niche tools. Hidden tools are not
+  listed and a direct call returns `NotFoundError`; prompts and resources are
+  unaffected. `full` remains the default.
+- Declarative workflow policy *(#211)*: `security.policy` adds `deny_nodes`,
+  `warn_nodes`, `on_warning` (`elicit` | `block` | `allow`), `max_nodes`, and
+  `allowed_model_folders`. Hard rules block in enforce mode and warn in audit
+  mode; `on_warning: block` makes enforce usable unattended. Unknown keys are
+  rejected at startup, subgraph nodes count toward the cap, and the fired rule
+  is named in the warning and the audit record's `policy` snapshot.
+- Sessionless-protocol elicitation *(#210)*: enforce-mode gates on 2026-07-28+
+  connections return an `InputRequiredResult` with a boolean approval request
+  and read the answer from `ctx.input_responses`, because `ctx.elicit()` has no
+  back-channel there. Handshake connections are unchanged; both eras fail
+  closed on decline.
+- Audit log rotation and retention *(#208)*: `logging.max_bytes` (default
+  10 MiB) and `logging.backup_count` (default 5) rotate `audit.log` through
+  `audit.log.1` … `audit.log.N`. Rotation is atomic under the existing lock
+  and refuses a symlinked backup path; `max_bytes: 0` disables it.
+- Enforce-mode elicitation gates on `comfyui_install_custom_node`,
+  `comfyui_uninstall_custom_node`, `comfyui_update_custom_node`, and
+  `comfyui_update_settings` *(#205)*. A decline, a cancel, or a missing
+  elicitation channel raises `ConsentDeniedError` and never reaches ComfyUI.
+  Audit mode keeps the previous non-blocking behavior.
+- `security/consent.py` — shared `require_confirmation()` helper and
+  `ConsentDeniedError`. The audit trail records `eliciting_confirmation`,
+  `confirmation_unavailable`, `confirmed`, and `elicitation_declined`.
+- `scripts/compat_probe.py` and the nightly **ComfyUI compatibility** workflow
+  *(#209)*: read-only endpoint checks plus a model-free
+  `/prompt` → `/api/jobs` → `/history` → `/view` round trip against upstream
+  `master`, so API drift fails a scheduled job instead of reaching users.
+- Bearer-token auth for the Streamable HTTP transport *(#207)*:
+  `transport.remote.auth.tokens` maps identity labels to environment variable
+  names, non-loopback binds are refused without auth, the identity label is
+  written to the audit trail, and per-identity rate-limit buckets keep clients
+  from sharing a quota. Startup fails closed if auth is enabled but no token
+  variable is set.
+
+### Changed
+
+- CI builds the VitePress docs on every PR (same build as the Pages
+  deploy), so a broken page or dead nav/sidebar link fails before merge. The
+  deploy workflow now installs from the lockfile with `npm ci`.
+- Documented bearer-auth client setup for Claude Code/Desktop, Cursor, and
+  OpenCode, plus an authenticated HTTP Docker Compose example.
+- Agent tooling: track the OpenCode plugin runtime manifest and lockfile, and
+  pin the TasksExtension capability key in the background-task tests.
+- `register_node_tools()` and `register_settings_tools()` now take the
+  security `mode` so the gates follow `security.mode`.
+- **Agent harness** — rules moved from `.opencode/rules/` to `.claude/rules/`
+  (indexed from `AGENTS.md`) and a Claude Code harness (`CLAUDE.md`,
+  `.claude/`) added alongside OpenCode, rendered from genesis (stacks
+  `python`, `mcp`). No change to the server.
+
+### Fixed
+
+- Rate-limit categories now resolve for registered `comfyui_*` names *(#238)*.
+  The middleware looked up the map with the prefixed tool name while the map
+  was keyed by the unprefixed name, so every tool fell back to the read bucket;
+  the generation, workflow, and file limits now apply as configured.
+- Workflow inspection now re-inspects the effective graph after ComfyUI's
+  server-side node replacements *(#206)*. For every candidate in
+  `/node_replacements`, the inspector rewrites the `class_type`, remaps the
+  submitted inputs (`old_id` → `new_id`, plus `set_value` constants), and scans
+  the result — so a benign node cannot become a dangerous one after vetting.
+  Flags replacement targets absent from `/object_info` as uninspectable, and
+  deduplicates repeated warnings.
+
+### Documentation
+
+- Creator track and skills reference *(#255)*: a plain-language **For creators**
+  section (agent setup, first session, generate, edit, batch, custom workflows,
+  models) and a **Skills** page covering the twelve `skills/` recipes and their
+  install paths. The site nav and home page now lead with the creator track.
+- Docs accuracy pass *(#256–#258, #260, #261)*: correct the `get_image` return
+  shape and the `wait` default, scope the enforce-mode allowlist to a non-empty
+  `allowed_nodes`, state which tools preflight a model, note the tools hidden by
+  `tools.profile: "core"`, and add a video/audio outputs guide with the inline
+  cap and upload limits.
+
+
 ## [2.3.0] — 2026-10-06
 
 Additive minor release. Adds partial execution targets, loop-structure

@@ -31,9 +31,37 @@ security:
       # Allow first-party cloud API nodes that incur third-party spend.
       allow_paid_nodes: true
       max_upload_size_mb: 50
+  # Optional declarative policy (issue #211). Unknown keys are rejected.
+  # policy:
+  #   deny_nodes: ["ExecutePython", "Terminal"]
+  #   warn_nodes: []
+  #   on_warning: "elicit"          # elicit | block | allow
+  #   max_nodes: 0                  # 0 disables the cap
+  #   allowed_model_folders: []     # [] allows every folder
 
 logging:
   audit_file: "~/.comfyui-mcp/audit.log"
+  # Rotate at this size; 0 disables rotation. Rotated files are audit.log.1..N.
+  max_bytes: 10485760
+  backup_count: 5
+
+transport:
+  remote:
+    enabled: false
+    host: "127.0.0.1"
+    port: 8080
+    # A non-loopback bind is refused unless auth is enabled or this is true.
+    allow_unauthenticated: false
+    auth:
+      enabled: false
+      # identity label -> env var holding that identity's token
+      tokens:
+        operator: COMFYUI_MCP_HTTP_TOKEN
+
+# Tool-surface profile (issue #212). "core" hides all but the generation,
+# jobs, files, and discovery loop; hidden tools are not callable by name.
+tools:
+  profile: "full"   # "full" or "core"
 
 # Phase 6 (optional): background tasks for long-running workflows.
 # Disabled by default — most useful for the HTTP/remote transport where a

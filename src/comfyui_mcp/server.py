@@ -21,8 +21,9 @@ from comfyui_mcp.node_manager import ComfyUIManagerDetector
 from comfyui_mcp.progress import WebSocketProgress
 from comfyui_mcp.prompts import register_prompts
 from comfyui_mcp.resources import register_resources
+from comfyui_mcp.security.auth import StaticBearerAuth, resolve_bearer_tokens
 from comfyui_mcp.security.download_validator import DownloadValidator
-from comfyui_mcp.security.inspector import WorkflowInspector
+from comfyui_mcp.security.inspector import WorkflowInspector, WorkflowPolicy
 from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.node_auditor import NodeAuditor
 from comfyui_mcp.security.rate_limit import RateLimiter
@@ -64,15 +65,27 @@ def _create_client(settings: Settings) -> ComfyUIClient:
 def _create_audit_logger(settings: Settings) -> AuditLogger:
     """Create and configure the audit logger."""
     audit_path = Path(settings.logging.audit_file).expanduser()
-    return AuditLogger(audit_file=audit_path)
+    return AuditLogger(
+        audit_file=audit_path,
+        max_bytes=settings.logging.max_bytes,
+        backup_count=settings.logging.backup_count,
+    )
 
 
 def _create_workflow_inspector(settings: Settings) -> WorkflowInspector:
     """Create and configure the workflow inspector."""
+    policy = settings.security.policy
     return WorkflowInspector(
         mode=settings.security.mode,
         dangerous_nodes=settings.security.dangerous_nodes,
         allowed_nodes=settings.security.allowed_nodes,
+        policy=WorkflowPolicy(
+            deny_nodes=frozenset(policy.deny_nodes),
+            warn_nodes=frozenset(policy.warn_nodes),
+            on_warning=policy.on_warning,
+            max_nodes=policy.max_nodes,
+            allowed_model_folders=frozenset(policy.allowed_model_folders),
+        ),
     )
 
 
@@ -81,6 +94,7 @@ def _create_path_sanitizer(settings: Settings) -> PathSanitizer:
     return PathSanitizer(
         allowed_extensions=settings.security.allowed_extensions,
         max_size_mb=settings.security.max_upload_size_mb,
+        allowed_media_extensions=settings.security.allowed_media_extensions,
     )
 
 
@@ -94,6 +108,78 @@ def _create_rate_limiters(settings: Settings) -> dict[str, RateLimiter]:
     }
 
 
+def _build_auth_provider(settings: Settings) -> StaticBearerAuth | None:
+    """Build the HTTP bearer-token provider, or ``None`` when auth is off.
+
+    Fails closed: enabling auth without any of the configured token environment
+    variables set is a configuration error, not an unauthenticated server.
+    """
+    remote = settings.transport.remote
+    if not remote.enabled or not remote.auth.enabled:
+        return None
+
+    tokens = resolve_bearer_tokens(remote.auth.tokens)
+    if not tokens:
+        names = ", ".join(sorted(remote.auth.tokens.values()))
+        raise RuntimeError(
+            "transport.remote.auth.enabled is true but none of the configured "
+            f"token environment variables are set ({names})"
+        )
+    return StaticBearerAuth(tokens)
+
+
+# Core profile (issue #212): the generation, jobs, files, and discovery loop.
+# Everything else is hidden — not listed and not callable by name. Keep this
+# list small; a new tool is not in the core profile unless added here.
+_CORE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        # generation & workflow
+        "comfyui_generate_image",
+        "comfyui_run_workflow",
+        "comfyui_run_workflow_stream",
+        "comfyui_transform_image",
+        "comfyui_inpaint_image",
+        "comfyui_upscale_image",
+        "comfyui_validate_workflow",
+        "comfyui_create_workflow",
+        "comfyui_modify_workflow",
+        "comfyui_summarize_workflow",
+        "comfyui_analyze_workflow",
+        # jobs
+        "comfyui_get_queue",
+        "comfyui_get_job",
+        "comfyui_get_progress",
+        "comfyui_list_jobs",
+        "comfyui_cancel_job",
+        # files
+        "comfyui_upload_image",
+        "comfyui_upload_media",
+        "comfyui_upload_mask",
+        "comfyui_get_image",
+        "comfyui_list_outputs",
+        # discovery & system
+        "comfyui_list_models",
+        "comfyui_list_nodes",
+        "comfyui_get_node_info",
+        "comfyui_get_server_features",
+        "comfyui_get_system_info",
+    }
+)
+
+
+def _apply_tool_profile(server: FastMCP, profile: str) -> None:
+    """Hide everything outside the core profile (issue #212).
+
+    ``disable()`` + a later ``enable()`` is FastMCP's visibility model: hidden
+    tools disappear from ``tools/list`` and raise ``NotFoundError`` on a direct
+    call, so "hidden" is a real surface reduction, not a UI hint.
+    """
+    if profile != "core":
+        return
+    server.disable(components={"tool"})
+    server.enable(names=set(_CORE_TOOL_NAMES), components={"tool"})
+
+
 # Tool-name -> rate-limit category. Mirrors the per-register_*_tools() limiter
 # argument wiring so the SecurityMiddleware enforces the same per-category
 # limits without the in-tool limiter.check() boilerplate. Tools not listed
@@ -103,13 +189,16 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "run_workflow": "generation",
     "run_workflow_stream": "generation",
     "generate_image": "generation",
+    "generate_batch": "generation",
     "transform_image": "generation",
     "inpaint_image": "generation",
     "upscale_image": "generation",
     "summarize_workflow": "read",  # uses read_limiter in generation.py
     # file tools (rate_limits.file_ops)
     "upload_image": "file",
+    "upload_media": "file",
     "get_image": "file",
+    "get_output": "file",
     "list_outputs": "file",
     "upload_mask": "file",
     "get_workflow_from_image": "file",
@@ -155,15 +244,6 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "modify_workflow": "read",
     "analyze_workflow": "read",
     "validate_workflow": "read",
-    # resources and prompts use read
-    "resource_models": "read",
-    "resource_nodes": "read",
-    "resource_queue": "read",
-    "resource_system": "read",
-    "prompt_txt2img": "read",
-    "prompt_img2img": "read",
-    "prompt_inpaint": "read",
-    "prompt_upscale": "read",
 }
 
 
@@ -239,8 +319,11 @@ def _register_all_tools(
         read_limiter=rate_limiters["read"],
         node_manager=node_manager,
         node_auditor=node_auditor,
+        mode=inspector.mode,
     )
-    register_settings_tools(server, client, audit, rate_limiters["read"], sanitizer)
+    register_settings_tools(
+        server, client, audit, rate_limiters["read"], sanitizer, mode=inspector.mode
+    )
     # Resources and prompts use the read-only limiter — they mirror discovery
     # tools' cross-cutting concerns (rate limit + audit) but expose state as
     # URIs the LLM can browse without a tool call.
@@ -254,6 +337,8 @@ def _build_server(
     """Build and configure the MCP server with all tools registered."""
     if settings is None:
         settings = load_settings()
+
+    auth_provider = _build_auth_provider(settings)
 
     client = _create_client(settings)
     audit = _create_audit_logger(settings)
@@ -303,7 +388,10 @@ def _build_server(
             "IMPORTANT: Before running custom workflows with run_workflow, always check the "
             "response "
             "for warnings about dangerous nodes or suspicious inputs. If warnings are present, "
-            "inform the user and ask for confirmation before proceeding with execution."
+            "inform the user and ask for confirmation before proceeding with execution. "
+            "If ComfyUI is local and the user needs launch/stop/update, logs, or node-pack "
+            "lifecycle, prefer the `comfy` CLI; this server is for policy, audit, and "
+            "URL-based access."
         ),
         "lifespan": functools.partial(_lifespan, audit=audit),
         # Phase 3: mask internal error details from clients — only ToolError
@@ -320,6 +408,9 @@ def _build_server(
     # async, so the sync-tool caveat does not apply.
     if settings.tasks.enabled:
         server_kwargs["tasks"] = True
+
+    if auth_provider is not None:
+        server_kwargs["auth"] = auth_provider
 
     # FastMCP 4 moved host/port off the FastMCP() constructor to run()/http_app(),
     # so they no longer belong in server_kwargs. main() passes them to mcp.run().
@@ -348,6 +439,8 @@ def _build_server(
         search_http=search_http,
         node_manager=node_manager,
     )
+
+    _apply_tool_profile(server, settings.tools.profile)
 
     # Phase 3: wire the middleware stack. SecurityMiddleware centralizes rate
     # limiting (security rule 3) and entry audit logging (rule 4) so the
