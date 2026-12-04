@@ -7,6 +7,7 @@ import functools
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import cast
 
 import httpx
 from fastmcp import FastMCP
@@ -30,6 +31,7 @@ from comfyui_mcp.security.model_checker import ModelChecker
 from comfyui_mcp.security.node_auditor import NodeAuditor
 from comfyui_mcp.security.rate_limit import RateLimiter
 from comfyui_mcp.security.sanitizer import PathSanitizer
+from comfyui_mcp.target_router import TargetRouter
 from comfyui_mcp.tools import history_di
 from comfyui_mcp.tools.discovery import register_discovery_tools
 from comfyui_mcp.tools.files import register_file_tools
@@ -39,6 +41,7 @@ from comfyui_mcp.tools.models import register_model_tools
 from comfyui_mcp.tools.nodes import register_node_tools
 from comfyui_mcp.tools.policy import register_policy_tools
 from comfyui_mcp.tools.settings import register_settings_tools
+from comfyui_mcp.tools.targets import register_target_tools
 from comfyui_mcp.tools.workflow import register_workflow_tools
 
 
@@ -53,16 +56,6 @@ def _select_image_view_base_url(settings: Settings) -> str:
         return comfyui_url
 
     return "http://127.0.0.1:8188"
-
-
-def _create_client(settings: Settings) -> ComfyUIClient:
-    """Create and configure the ComfyUI client."""
-    return ComfyUIClient(
-        base_url=settings.comfyui.url,
-        timeout_connect=settings.comfyui.timeout_connect,
-        timeout_read=settings.comfyui.timeout_read,
-        tls_verify=settings.comfyui.tls_verify,
-    )
 
 
 def _create_audit_logger(settings: Settings) -> AuditLogger:
@@ -256,6 +249,7 @@ _TOOL_CATEGORIES: dict[str, str] = {
     "get_model_presets": "read",
     "get_prompting_guide": "read",
     "get_history": "read",
+    "comfyui_select_target": "read",
     "list_policy_decisions": "read",
     "create_workflow": "read",
     "modify_workflow": "read",
@@ -355,17 +349,21 @@ def _register_all_tools(
 
 def _build_server(
     settings: Settings | None = None,
-) -> tuple[FastMCP, Settings, ComfyUIClient, httpx.AsyncClient]:
+) -> tuple[FastMCP, Settings, TargetRouter, httpx.AsyncClient]:
     """Build and configure the MCP server with all tools registered."""
     if settings is None:
         settings = load_settings()
 
     auth_provider = _build_auth_provider(settings)
 
-    # One client per configured target; the pool's default client backs every
-    # existing tool until target routing lands in a later story.
+    # One lazily-created client per configured target. The router forwards
+    # every client attribute/method to the client selected by the calling
+    # session (defaulting to ``targets_default``), so tools are unchanged.
     client_pool = TargetClientPool(settings.target_registry)
-    client = client_pool.default()
+    router = TargetRouter(pool=client_pool)
+    # The router proxies every client attribute, so it can stand in anywhere a
+    # ComfyUIClient is expected.
+    client = cast(ComfyUIClient, router)
     audit = _create_audit_logger(settings)
     inspector = _create_workflow_inspector(settings)
     sanitizer = _create_path_sanitizer(settings)
@@ -425,7 +423,7 @@ def _build_server(
             _lifespan,
             audit=audit,
             pool=client_pool,
-            client=client,
+            client=client_pool.default(),
             search_http=search_http,
         ),
         # Phase 3: mask internal error details from clients — only ToolError
@@ -475,6 +473,7 @@ def _build_server(
         policy_engine=policy_engine,
         audit_path=Path(settings.logging.audit_file).expanduser(),
     )
+    register_target_tools(server, router)
 
     _apply_tool_profile(server, settings.tools.profile)
 
@@ -488,6 +487,7 @@ def _build_server(
         tool_categories=_TOOL_CATEGORIES,
         policy_engine=policy_engine,
         default_profile=settings.security.default_profile,
+        target_router=router,
     ):
         server.add_middleware(mw)
 
@@ -500,7 +500,7 @@ def _build_server(
 
         server.add_extension(TasksExtension(url=settings.tasks.backend_url))
 
-    return server, settings, client, search_http
+    return server, settings, router, search_http
 
 
 @contextlib.asynccontextmanager

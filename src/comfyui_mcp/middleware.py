@@ -28,6 +28,7 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from comfyui_mcp.audit import AuditLogger, _redact_sensitive
 from comfyui_mcp.policy import PolicyDecision, PolicyEngine
 from comfyui_mcp.security.rate_limit import RateLimiter, RateLimitError
+from comfyui_mcp.target_router import TargetRouter
 
 # The default category for a tool not in tool_categories. "read" is the
 # least-privileged bucket — safer than defaulting to an uncategorized/unlimited path.
@@ -255,6 +256,45 @@ class SecurityMiddleware(Middleware):
         return await call_next(context)
 
 
+class TargetRoutingMiddleware(Middleware):
+    """Bind the calling session to the target router for each request.
+
+    The router keys its selection map by session id, so this middleware reads
+    the FastMCP context's ``session_id`` and binds it in a ``ContextVar``
+    around the downstream handler. Context variables are task-local, which is
+    what keeps concurrent sessions from observing each other's selection.
+    """
+
+    def __init__(self, router: TargetRouter) -> None:
+        self._router = router
+
+    @staticmethod
+    def _session_id(fastmcp_context: object | None) -> str | None:
+        if fastmcp_context is None:
+            return None
+        try:
+            return fastmcp_context.session_id  # type: ignore[attr-defined]
+        except Exception:
+            # No MCP session (e.g. a direct unit-test call) — fall back to
+            # the default target rather than failing the request.
+            return None
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next):
+        session_id = self._session_id(context.fastmcp_context)
+        with self._router.bind(session_id):
+            return await call_next(context)
+
+    async def on_read_resource(self, context: MiddlewareContext, call_next):
+        session_id = self._session_id(context.fastmcp_context)
+        with self._router.bind(session_id):
+            return await call_next(context)
+
+    async def on_get_prompt(self, context: MiddlewareContext, call_next):
+        session_id = self._session_id(context.fastmcp_context)
+        with self._router.bind(session_id):
+            return await call_next(context)
+
+
 def build_middleware_stack(
     *,
     audit: AuditLogger,
@@ -262,6 +302,7 @@ def build_middleware_stack(
     tool_categories: dict[str, str],
     policy_engine: PolicyEngine | None = None,
     default_profile: str = "default",
+    target_router: TargetRouter | None = None,
 ) -> list[Middleware]:
     """Build the ordered middleware stack for the server.
 
@@ -303,6 +344,7 @@ def build_middleware_stack(
         SecurityMiddleware(
             audit=audit, rate_limiters=rate_limiters, tool_categories=tool_categories
         ),
+        *([TargetRoutingMiddleware(target_router)] if target_router is not None else []),
         *policy_middleware,
         ResponseCachingMiddleware(
             call_tool_settings=CallToolSettings(
