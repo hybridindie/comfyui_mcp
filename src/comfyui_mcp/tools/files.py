@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import contextlib
 import json
 import struct
 import zlib
+from collections.abc import Iterator
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
+import httpx
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -17,10 +22,35 @@ from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
 from comfyui_mcp.pagination import LimitField, OffsetField, PaginationEnvelope, paginate
 from comfyui_mcp.security.rate_limit import RateLimiter
-from comfyui_mcp.security.sanitizer import PathSanitizer
+from comfyui_mcp.security.sanitizer import PathSanitizer, PathValidationError
 from comfyui_mcp.tool_types import WorkflowFromImageResult
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+@contextlib.contextmanager
+def _upload_errors(kind: str) -> Iterator[None]:
+    """Turn upload failures the caller can fix into ToolError (issue #307).
+
+    The server runs with ``mask_error_details``, so any other exception reaches the
+    client only as "Error calling tool". These messages are ours: validation text we
+    wrote, or ComfyUI's status code (never its response body). Anything unexpected
+    is re-raised untouched and stays masked.
+    """
+    try:
+        yield
+    except binascii.Error as e:
+        raise ToolError(f"The {kind} data isn't valid base64.") from e
+    except (PathValidationError, ValueError) as e:
+        raise ToolError(str(e)) from e
+    except httpx.HTTPStatusError as e:
+        raise ToolError(
+            f"ComfyUI refused the upload (HTTP {e.response.status_code}). "
+            "Check the file type and size, and the server log for details."
+        ) from e
+    except httpx.RequestError as e:
+        raise ToolError("Couldn't reach ComfyUI to upload the file.") from e
+
 
 # Content types safe to inline as a data URI: raster images only.
 # Renderable/active types (HTML, JS, CSS, SVG, XML) are excluded on purpose:
@@ -243,20 +273,21 @@ def register_file_tools(
         a precise local error instead of an opaque HTTP 413. When the server
         doesn't report the feature, only the configured limit applies.
         """
-        clean_name = sanitizer.validate_filename(filename)
-        clean_subfolder = sanitizer.validate_subfolder(subfolder)
-        raw = base64.b64decode(image_data)
-        return await _upload_payload(
-            tool="upload_image",
-            clean_name=clean_name,
-            clean_subfolder=clean_subfolder,
-            raw=raw,
-            destination=destination,
-            overwrite=overwrite,
-            content_type="image/png",
-            kind="image",
-            size_hint="e.g. downscale or re-encode",
-        )
+        with _upload_errors("image"):
+            clean_name = sanitizer.validate_filename(filename)
+            clean_subfolder = sanitizer.validate_subfolder(subfolder)
+            raw = base64.b64decode(image_data)
+            return await _upload_payload(
+                tool="upload_image",
+                clean_name=clean_name,
+                clean_subfolder=clean_subfolder,
+                raw=raw,
+                destination=destination,
+                overwrite=overwrite,
+                content_type="image/png",
+                kind="image",
+                size_hint="e.g. downscale or re-encode",
+            )
 
     tool_fns["comfyui_upload_image"] = comfyui_upload_image
 
@@ -310,22 +341,23 @@ def register_file_tools(
         ComfyUI's reported ``max_upload_size`` and the configured limit before
         the request is sent.
         """
-        clean_name = sanitizer.validate_media_filename(filename)
-        clean_subfolder = sanitizer.validate_subfolder(subfolder)
-        raw = base64.b64decode(media_data)
-        suffix = PurePosixPath(clean_name).suffix.lower()
-        content_type = _MEDIA_CONTENT_TYPES.get(suffix, "application/octet-stream")
-        return await _upload_payload(
-            tool="upload_media",
-            clean_name=clean_name,
-            clean_subfolder=clean_subfolder,
-            raw=raw,
-            destination=destination,
-            overwrite=overwrite,
-            content_type=content_type,
-            kind="media",
-            size_hint="e.g. trim or re-encode",
-        )
+        with _upload_errors("media"):
+            clean_name = sanitizer.validate_media_filename(filename)
+            clean_subfolder = sanitizer.validate_subfolder(subfolder)
+            raw = base64.b64decode(media_data)
+            suffix = PurePosixPath(clean_name).suffix.lower()
+            content_type = _MEDIA_CONTENT_TYPES.get(suffix, "application/octet-stream")
+            return await _upload_payload(
+                tool="upload_media",
+                clean_name=clean_name,
+                clean_subfolder=clean_subfolder,
+                raw=raw,
+                destination=destination,
+                overwrite=overwrite,
+                content_type=content_type,
+                kind="media",
+                size_hint="e.g. trim or re-encode",
+            )
 
     tool_fns["comfyui_upload_media"] = comfyui_upload_media
 
@@ -674,39 +706,41 @@ def register_file_tools(
         by the ComfyUI server. The original image must already exist in ComfyUI.
         Defaults to ComfyUI's input directory.
         """
-        clean_name = sanitizer.validate_filename(filename)
-        clean_original = sanitizer.validate_filename(original_image)
-        clean_subfolder = sanitizer.validate_subfolder(subfolder)
-        clean_original_subfolder = sanitizer.validate_subfolder(original_subfolder)
-        raw = base64.b64decode(mask_data)
-        sanitizer.validate_size(len(raw))
-        original_ref: dict[str, str] = {
-            "filename": clean_original,
-            "type": "input",
-        }
-        if clean_original_subfolder:
-            original_ref["subfolder"] = clean_original_subfolder
-        await audit.async_log(
-            tool="upload_mask",
-            action="uploading",
-            extra={
-                "filename": clean_name,
-                "original_image": clean_original,
-                "size_bytes": len(raw),
-                "destination": destination,
-                "overwrite": overwrite,
-            },
-        )
-        result = await client.upload_mask(
-            raw,
-            clean_name,
-            original_ref,
-            clean_subfolder,
-            destination=destination,
-            overwrite=overwrite,
-        )
-        await audit.async_log(tool="upload_mask", action="uploaded", extra={"result": result})
-        return f"Uploaded mask {result.get('name', clean_name)} to ComfyUI {destination} directory"
+        with _upload_errors("mask"):
+            clean_name = sanitizer.validate_filename(filename)
+            clean_original = sanitizer.validate_filename(original_image)
+            clean_subfolder = sanitizer.validate_subfolder(subfolder)
+            clean_original_subfolder = sanitizer.validate_subfolder(original_subfolder)
+            raw = base64.b64decode(mask_data)
+            sanitizer.validate_size(len(raw))
+            original_ref: dict[str, str] = {
+                "filename": clean_original,
+                "type": "input",
+            }
+            if clean_original_subfolder:
+                original_ref["subfolder"] = clean_original_subfolder
+            await audit.async_log(
+                tool="upload_mask",
+                action="uploading",
+                extra={
+                    "filename": clean_name,
+                    "original_image": clean_original,
+                    "size_bytes": len(raw),
+                    "destination": destination,
+                    "overwrite": overwrite,
+                },
+            )
+            result = await client.upload_mask(
+                raw,
+                clean_name,
+                original_ref,
+                clean_subfolder,
+                destination=destination,
+                overwrite=overwrite,
+            )
+            await audit.async_log(tool="upload_mask", action="uploaded", extra={"result": result})
+            name = result.get("name", clean_name)
+            return f"Uploaded mask {name} to ComfyUI {destination} directory"
 
     tool_fns["comfyui_upload_mask"] = comfyui_upload_mask
 
