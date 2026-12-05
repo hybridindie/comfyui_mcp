@@ -9,6 +9,7 @@ import httpx
 import pytest
 import respx
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
@@ -101,7 +102,7 @@ class TestUploadImage:
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
         image_b64 = base64.b64encode(b"fake").decode()
-        with pytest.raises(PathValidationError):
+        with pytest.raises(ToolError):
             await tools["comfyui_upload_image"](
                 filename="../../etc/passwd.png", image_data=image_b64
             )
@@ -111,7 +112,7 @@ class TestUploadImage:
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
         image_b64 = base64.b64encode(b"fake").decode()
-        with pytest.raises(PathValidationError):
+        with pytest.raises(ToolError):
             await tools["comfyui_upload_image"](filename="malicious.py", image_data=image_b64)
 
 
@@ -127,7 +128,7 @@ class TestUploadImageMaxUploadSize:
         )
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(ValueError, match="max_upload_size"):
+        with pytest.raises(ToolError, match="max_upload_size"):
             await tools["comfyui_upload_image"](
                 filename="big.png", image_data=base64.b64encode(b"x" * 50).decode()
             )
@@ -190,7 +191,7 @@ class TestUploadImageMaxUploadSize:
         )
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(ValueError, match="max_upload_size"):
+        with pytest.raises(ToolError, match="max_upload_size"):
             await tools["comfyui_upload_image"](
                 filename="big.png", image_data=base64.b64encode(b"x" * 50).decode()
             )
@@ -864,7 +865,7 @@ class TestUploadMask:
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
         mask_b64 = base64.b64encode(b"data").decode()
-        with pytest.raises(PathValidationError, match="traversal"):
+        with pytest.raises(ToolError, match="traversal"):
             await tools["comfyui_upload_mask"](
                 filename="../../etc/passwd.png",
                 mask_data=mask_b64,
@@ -877,7 +878,7 @@ class TestUploadMask:
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
         mask_b64 = base64.b64encode(b"data").decode()
-        with pytest.raises(PathValidationError, match="extension"):
+        with pytest.raises(ToolError, match="extension"):
             await tools["comfyui_upload_mask"](
                 filename="evil.py", mask_data=mask_b64, original_image="photo.png"
             )
@@ -1006,7 +1007,7 @@ class TestUploadMedia:
         client, audit, limiter, sanitizer = components
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(PathValidationError, match="media extension"):
+        with pytest.raises(ToolError, match="media extension"):
             await tools["comfyui_upload_media"](
                 filename="still.png", media_data=base64.b64encode(b"x").decode()
             )
@@ -1015,7 +1016,7 @@ class TestUploadMedia:
         client, audit, limiter, sanitizer = components
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(PathValidationError, match="media extension"):
+        with pytest.raises(ToolError, match="media extension"):
             await tools["comfyui_upload_media"](
                 filename="payload.exe", media_data=base64.b64encode(b"x").decode()
             )
@@ -1024,7 +1025,7 @@ class TestUploadMedia:
         client, audit, limiter, sanitizer = components
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(PathValidationError, match="traversal"):
+        with pytest.raises(ToolError, match="traversal"):
             await tools["comfyui_upload_media"](
                 filename="../../clip.mp4", media_data=base64.b64encode(b"x").decode()
             )
@@ -1040,7 +1041,7 @@ class TestUploadMedia:
         )
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(ValueError, match="max_upload_size"):
+        with pytest.raises(ToolError, match="max_upload_size"):
             await tools["comfyui_upload_media"](
                 filename="big.mp4", media_data=base64.b64encode(b"x" * 50).decode()
             )
@@ -1054,7 +1055,87 @@ class TestUploadMedia:
         sanitizer = PathSanitizer(allowed_extensions=[".png"], max_size_mb=50)
         mcp = FastMCP("test")
         tools = register_file_tools(mcp, client, audit, limiter, sanitizer)
-        with pytest.raises(PathValidationError, match="media extension"):
+        with pytest.raises(ToolError, match="media extension"):
             await tools["comfyui_upload_media"](
                 filename="clip.mp4", media_data=base64.b64encode(b"x").decode()
+            )
+
+
+class TestUploadErrorsReachTheClient:
+    """Issue #307: the server masks non-ToolError exceptions, so the upload tools turn
+    failures the caller can fix into ToolError messages we write."""
+
+    @pytest.fixture
+    def tools(self, components):
+        client, audit, limiter, sanitizer = components
+        return register_file_tools(FastMCP("test"), client, audit, limiter, sanitizer)
+
+    async def test_bad_filename_is_a_tool_error(self, tools):
+        with pytest.raises(ToolError, match="traversal"):
+            await tools["comfyui_upload_image"](
+                filename="../../etc/passwd.png", image_data=base64.b64encode(b"x").decode()
+            )
+
+    async def test_bad_media_extension_is_a_tool_error(self, tools):
+        with pytest.raises(ToolError, match="media extension"):
+            await tools["comfyui_upload_media"](
+                filename="clip.exe", media_data=base64.b64encode(b"x").decode()
+            )
+
+    async def test_invalid_base64_is_a_tool_error(self, tools):
+        with pytest.raises(ToolError, match="isn't valid base64"):
+            await tools["comfyui_upload_media"](filename="clip.mp4", media_data="not base64!")
+
+    @respx.mock
+    async def test_over_server_limit_is_a_tool_error(self, tools):
+        respx.get("http://test:8188/features").mock(
+            return_value=httpx.Response(200, json={"max_upload_size": 10})
+        )
+        with pytest.raises(ToolError, match="max_upload_size"):
+            await tools["comfyui_upload_image"](
+                filename="big.png", image_data=base64.b64encode(b"x" * 50).decode()
+            )
+
+    @respx.mock
+    async def test_comfyui_refusal_gives_the_status_only(self, tools):
+        respx.get("http://test:8188/features").mock(return_value=httpx.Response(200, json={}))
+        respx.post("http://test:8188/upload/image").mock(
+            return_value=httpx.Response(400, text="internal path /srv/comfy/input leaked")
+        )
+        with pytest.raises(ToolError, match=r"ComfyUI refused the upload \(HTTP 400\)") as exc:
+            await tools["comfyui_upload_media"](
+                filename="clip.mp4", media_data=base64.b64encode(b"x").decode()
+            )
+        assert "/srv/comfy" not in str(exc.value)  # the response body stays out
+
+    @respx.mock
+    async def test_unreachable_comfyui_is_a_tool_error(self, tools):
+        respx.get("http://test:8188/features").mock(return_value=httpx.Response(200, json={}))
+        respx.post("http://test:8188/upload/image").mock(side_effect=httpx.ConnectError("refused"))
+        with pytest.raises(ToolError, match="Couldn't reach ComfyUI"):
+            await tools["comfyui_upload_image"](
+                filename="a.png", image_data=base64.b64encode(b"x").decode()
+            )
+
+    @respx.mock
+    async def test_mask_refusal_is_a_tool_error(self, tools):
+        respx.post("http://test:8188/upload/mask").mock(return_value=httpx.Response(404))
+        with pytest.raises(ToolError, match=r"HTTP 404"):
+            await tools["comfyui_upload_mask"](
+                filename="m.png",
+                mask_data=base64.b64encode(b"x").decode(),
+                original_image="a.png",
+            )
+
+    async def test_unexpected_errors_stay_masked(self, tools, monkeypatch, components):
+        client = components[0]
+
+        async def boom(*a, **k):
+            raise RuntimeError("internal detail")
+
+        monkeypatch.setattr(client, "get_features", boom)
+        monkeypatch.setattr(client, "upload_image", boom)
+        with pytest.raises(RuntimeError):  # not converted: mask_error_details hides it
+            await tools["comfyui_upload_image"](
+                filename="a.png", image_data=base64.b64encode(b"x").decode()
             )

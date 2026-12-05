@@ -99,6 +99,13 @@ server configuration, not only before a workflow runs.
 
 ### Fixed
 
+- Upload errors reach the client *(#307)*: `comfyui_upload_image`,
+  `comfyui_upload_media` and `comfyui_upload_mask` now raise `ToolError` for
+  failures the caller can fix (bad filename or extension, payload too large,
+  invalid base64, ComfyUI refusing the upload, ComfyUI unreachable), so the
+  message survives `mask_error_details` instead of arriving as "Error calling
+  tool". ComfyUI refusals report the HTTP status only, never the response
+  body; unexpected exceptions stay masked.
 - Rate-limit categories now resolve for registered `comfyui_*` names *(#238)*.
   The middleware looked up the map with the prefixed tool name while the map
   was keyed by the unprefixed name, so every tool fell back to the read bucket;

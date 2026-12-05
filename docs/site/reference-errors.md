@@ -41,6 +41,7 @@ known-good loop patterns.
 | `warnings` array with `dangerous_node` | workflow/generation tools | Inspector flagged node types | Audit mode: proceed informed. Enforce mode: you'll be asked to confirm |
 | `WorkflowBlockedError` | generation tools | Enforce-mode decline, or a node outside a non-empty `allowed_nodes` | Add the node to `allowed_nodes` if legitimate; an empty list disables this check |
 | `upload_rejected` audit record | audit log | Sanitizer/size rejection | Fix filename/extension/size; see the message fields |
+| Upload `ToolError` | upload tools | Bad filename/extension, payload too large, invalid base64, ComfyUI refused the upload (HTTP status only) or was unreachable | Fix what the message names; for a refusal, check the file type and the ComfyUI log |
 | content-type rejection | `comfyui_get_image` | Non-raster content (SVG/HTML/unknown) refused | Use `comfyui_get_output` for video/audio/other media; `get_image(response_format="url")` only as a last resort |
 
 ## First stop: the doctor
