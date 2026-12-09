@@ -111,6 +111,11 @@ server configuration, not only before a workflow runs.
 
 ### Fixed
 
+- Offline enrichment against a named target *(#309)*: `TargetRequestError` now
+  subclasses `httpx.RequestError`, so `summarize_workflow`,
+  `analyze_workflow`, `validate_workflow`, and other best-effort paths degrade
+  with a warning when the default target is unreachable instead of failing the
+  whole call.
 - Upload errors reach the client *(#307)*: `comfyui_upload_image`,
   `comfyui_upload_media` and `comfyui_upload_mask` now raise `ToolError` for
   failures the caller can fix (bad filename or extension, payload too large,

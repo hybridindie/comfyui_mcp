@@ -862,6 +862,11 @@ def _pool_registry(*targets: TargetConfig, default_name: str) -> TargetRegistry:
     return TargetRegistry({target.name: target for target in targets}, default_name)
 
 
+def test_target_request_error_is_a_transport_error():
+    """Best-effort call sites suppress httpx.HTTPError; this must be one."""
+    assert issubclass(TargetRequestError, httpx.RequestError)
+
+
 class TestTargetClientPool:
     def test_one_client_per_target(self):
         registry = _pool_registry(
