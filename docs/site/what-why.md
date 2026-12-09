@@ -33,6 +33,12 @@ comfyui-mcp-secure closes that gap: the agent talks to the MCP server, and the
 server is the only thing that talks to ComfyUI. Every control lives in the
 server, where the client cannot reach it.
 
+> **Choosing between this and Comfy's official server?** They solve different
+> problems: the official local [`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp)
+> is a convenience layer for a trusted machine; this one is a policy and audit
+> layer for a ComfyUI you share or expose. [Why this server](./why-this-server.md)
+> has the current side-by-side and the decision guide.
+
 ## The reasoning behind the design
 
 **The server owns security; the client only sees results.** The six core

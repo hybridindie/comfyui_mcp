@@ -61,11 +61,12 @@ owns a layer. Pick by the task, not by which one you installed first.
   control.
 - **“I have both.”** Running this server and the official one side by side is
   normal: different tool names, no conflict. See
-  [How it compares](./comparison.md).
+  [Why this server](./why-this-server.md).
 
 ## What this server deliberately does not do
 
 Lifecycle management, partner/cloud generation and billing, the template
-gallery, and node-graph routing all live elsewhere. See the
-[comparison](./comparison.md) and the [roadmap](https://github.com/hybridindie/comfyui_mcp/blob/main/ROADMAP.md)
-for the reasoning.
+gallery, and node-graph routing all live elsewhere. See
+[Why this server](./why-this-server.md) and the
+[roadmap](https://github.com/hybridindie/comfyui_mcp/blob/main/ROADMAP.md) for
+the reasoning.

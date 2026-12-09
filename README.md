@@ -2,7 +2,7 @@
 
 A secure MCP (Model Context Protocol) server for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Enables AI assistants to generate images, run workflows, and manage jobs through ComfyUI — with server-side security controls that other ComfyUI MCP servers leave out, including Comfy's own first-party [`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp).
 
-> **Here to make images, not to run a server?** Start with the [For creators](https://hybridindie.github.io/comfyui_mcp/for-creators.html) track — setup with an AI agent, generation, editing, batches, video/audio outputs, and the skills that teach the assistant the flows.
+> **Choose your track:** [For creators](https://hybridindie.github.io/comfyui_mcp/for-creators.html) if you want images; [For developers](https://hybridindie.github.io/comfyui_mcp/for-developers.html) if you run the server. New to the project and wondering why it exists alongside Comfy's official server? Start with [Why this server](https://hybridindie.github.io/comfyui_mcp/why-this-server.html).
 
 > **Using OpenCode or Claude Code?** This repo ships agent configuration under `.opencode/` and `.claude/` — grounding rules (`.claude/rules/`), a read-only `review` subagent, a `/preflight` command, and a graphify plugin — all pre-wired to the MCP server. See [AGENTS.md](./AGENTS.md) for the entry point. The server itself works with **any** MCP client over stdio or Streamable HTTP.
 
@@ -22,7 +22,7 @@ This server adds seven security layers that neither provides:
 | **Audit Logger** | Structured JSON logging of every operation with automatic redaction of sensitive fields (tokens, passwords). |
 | **Selective API Surface** | Only exposes safe ComfyUI endpoints. Dangerous endpoints (`/userdata`, `/free`, `/users`) are never proxied. `/system_stats` is called internally by `comfyui_get_system_info` but only a strict whitelist (GPU VRAM, queue counts, version) is returned. |
 
-[How it compares](./docs/site/comparison.md) has the full side-by-side against the official server — including the areas where `comfy-mcp` is the better pick.
+[Why this server](https://hybridindie.github.io/comfyui_mcp/why-this-server.html) has the current side-by-side against the official server, the decision guide, and the areas where `comfy-mcp` is the better pick. [How it compares](./docs/site/comparison.md) covers raw HTTP, thin wrappers, and the UI.
 
 ### Resources & Prompts (FastMCP 4)
 

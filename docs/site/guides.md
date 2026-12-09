@@ -1,20 +1,21 @@
 ---
 type: index
-title: "Guides"
-description: "Task-oriented recipes — generating and editing images, batches, custom workflows, models, and production deployment."
+title: "All guides"
+description: "Task-oriented recipes, split by audience — creator flows and operator deployment."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
-# Guides
+# All guides
 
 Task-oriented walks that compose the reference pages. Each shows the
-`comfyui_*` calls the **agent** makes on your behalf — you prompt in plain
-language and the calls are listed so you can follow along and spot where
-the agent stalled. New here? Start with
-[your first session](getting-started-first-session.md).
+`comfyui_*` calls the **agent** makes on your behalf, so you can follow along
+and see where it stalled.
 
-## Create
+- Making images? Start at [For creators](for-creators.md).
+- Running the server? Start at [For developers](for-developers.md).
+
+## Create — creator track
 
 - [Generate images](guides-generate.md) — the generate loop: model discovery, params, thumbnails
 - [Edit images](guides-edit.md) — img2img, inpaint, upscale
@@ -24,8 +25,9 @@ the agent stalled. New here? Start with
 - [Manage models](guides-manage-models.md) — search, download, presets, prompting guidance, and the download lifecycle quirks
 - [Skills](reference-skills.md) — the installable recipes behind these flows
 
-## Operate
+## Operate — developer track
 
 - [Which interface?](guides-which-tool.md) — MCP vs CLI vs the official server vs the UI
 - [Run securely in production](guides-production.md) — enforce mode, allowlists, reverse proxy, audit hygiene
 - [Docker deployment](guides-docker.md) — the GHCR image, config mounting, compose
+- [Why this server](why-this-server.md) — the official-server comparison and decision guide

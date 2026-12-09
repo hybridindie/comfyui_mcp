@@ -54,7 +54,7 @@ server configuration, not only before a workflow runs.
   `security.allowed_nodes` allowlist, counting each workflow once, excluding
   dangerous and policy-denied nodes, and flagging allowlist entries that were
   never observed. `--apply` writes the config and keeps a `.bak`.
-- Tool-surface profile *(#212)*: `tools.profile: "core"` exposes the 25-tool
+- Tool-surface profile *(#212)*: `tools.profile: "core"` exposes the 26-tool
   generation/jobs/files/discovery loop and hides history, settings, downloads,
   node packs, subgraphs, presets, and other niche tools. Hidden tools are not
   listed and a direct call returns `NotFoundError`; prompts and resources are
@@ -137,6 +137,10 @@ server configuration, not only before a workflow runs.
 
 ### Documentation
 
+- Creator/developer split and a first-class **Why this server** page *(#313)*:
+  per-track navigation and sidebars, a developer landing page, a consolidated
+  official-server comparison with a decision guide and current remote/UI-export
+  facts, and a creator/operator split on the home page and guides index.
 - Creator track and skills reference *(#255)*: a plain-language **For creators**
   section (agent setup, first session, generate, edit, batch, custom workflows,
   models) and a **Skills** page covering the twelve `skills/` recipes and their
