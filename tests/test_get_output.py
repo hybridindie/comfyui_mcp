@@ -9,6 +9,7 @@ import httpx
 import pytest
 import respx
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 
 from comfyui_mcp.audit import AuditLogger
 from comfyui_mcp.client import ComfyUIClient
@@ -151,5 +152,5 @@ class TestUploadsStayRestricted:
         tools, _ = tools
         payload = base64.b64encode(b"data").decode()
 
-        with pytest.raises(PathValidationError):
+        with pytest.raises(ToolError, match="extension"):
             await tools["comfyui_upload_image"](filename="clip.mp4", image_data=payload)
