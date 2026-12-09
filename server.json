@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hybridindie/comfyui-mcp-secure",
+  "title": "ComfyUI MCP Secure",
+  "description": "Security-first MCP server for ComfyUI: policy, audit, images, workflows, and media.",
+  "version": "2.4.1",
+  "repository": {
+    "url": "https://github.com/hybridindie/comfyui_mcp",
+    "source": "github",
+    "id": "1171947194"
+  },
+  "websiteUrl": "https://hybridindie.github.io/comfyui_mcp/",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "comfyui-mcp-secure",
+      "version": "2.4.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "COMFYUI_URL",
+          "description": "ComfyUI server URL (default: http://127.0.0.1:8188).",
+          "format": "string",
+          "isRequired": false,
+          "default": "http://127.0.0.1:8188"
+        },
+        {
+          "name": "COMFYUI_SECURITY_MODE",
+          "description": "audit logs dangerous-node warnings; enforce applies the operator policy.",
+          "format": "string",
+          "isRequired": false,
+          "default": "audit",
+          "choices": ["audit", "enforce"]
+        },
+        {
+          "name": "COMFYUI_TOOLS_PROFILE",
+          "description": "full exposes all 63 tools; core exposes the 26-tool generation loop.",
+          "format": "string",
+          "isRequired": false,
+          "default": "full",
+          "choices": ["full", "core"]
+        }
+      ]
+    }
+  ]
+}

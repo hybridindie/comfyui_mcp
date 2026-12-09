@@ -14,6 +14,12 @@ the complete technical changelog is
 [`CHANGELOG.md`](https://github.com/hybridindie/comfyui_mcp/blob/main/CHANGELOG.md)
 in the repo. This page summarizes recent ones.
 
+## 2.4.1 — 2026-12-09
+
+Registry metadata patch. The server is now listed in the
+[official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.hybridindie/comfyui-mcp-secure)
+as `io.github.hybridindie/comfyui-mcp-secure`; no runtime changes.
+
 ## 2.4.0 — 2026-12-09
 
 Policy and reach. Enforce mode is now an operator policy layer, and the server

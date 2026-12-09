@@ -1,8 +1,18 @@
+<!--
+mcp-name: io.github.hybridindie/comfyui-mcp-secure
+
+This line is the ownership token the official MCP Registry checks against the
+PyPI package description. Keep it byte-identical to `server.json`'s name and
+on its own line; a release that changes the name must update both.
+-->
+
 # comfyui-mcp-secure
 
 A secure MCP (Model Context Protocol) server for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Enables AI assistants to generate images, run workflows, and manage jobs through ComfyUI — with server-side security controls that other ComfyUI MCP servers leave out, including Comfy's own first-party [`comfy-mcp`](https://github.com/Comfy-Org/comfy-mcp).
 
 > **Choose your track:** [For creators](https://hybridindie.github.io/comfyui_mcp/for-creators.html) if you want images; [For developers](https://hybridindie.github.io/comfyui_mcp/for-developers.html) if you run the server. New to the project and wondering why it exists alongside Comfy's official server? Start with [Why this server](https://hybridindie.github.io/comfyui_mcp/why-this-server.html).
+
+Listed in the official MCP Registry as [`io.github.hybridindie/comfyui-mcp-secure`](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.hybridindie/comfyui-mcp-secure).
 
 > **Using OpenCode or Claude Code?** This repo ships agent configuration under `.opencode/` and `.claude/` — grounding rules (`.claude/rules/`), a read-only `review` subagent, a `/preflight` command, and a graphify plugin — all pre-wired to the MCP server. See [AGENTS.md](./AGENTS.md) for the entry point. The server itself works with **any** MCP client over stdio or Streamable HTTP.
 

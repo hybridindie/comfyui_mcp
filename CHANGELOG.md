@@ -5,6 +5,18 @@ All notable changes to **comfyui-mcp-secure** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] — 2026-12-09
+
+Registry metadata patch. No runtime changes.
+
+### Added
+
+- Official MCP Registry listing *(#227)*: `server.json` publishes this PyPI
+  package as `io.github.hybridindie/comfyui-mcp-secure`; the release workflow
+  publishes the listing with GitHub OIDC after PyPI succeeds. The README
+  carries the `mcp-name` ownership token the registry checks against the PyPI
+  description.
+
 ## [2.4.0] — 2026-12-09
 
 **Policy and reach.** Enforce mode becomes an operator policy layer: named
@@ -679,6 +691,7 @@ Covers every change since the previous published release ([1.0.1]).
 Last 1.x line release prior to the 2.0.0 cut. See git history (`git log v1.0.0`)
 for changes leading up to this tag.
 
+[2.4.1]: https://github.com/hybridindie/comfyui_mcp/releases/tag/v2.4.1
 [2.4.0]: https://github.com/hybridindie/comfyui_mcp/releases/tag/v2.4.0
 [2.3.0]: https://github.com/hybridindie/comfyui_mcp/releases/tag/v2.3.0
 [2.2.0]: https://github.com/hybridindie/comfyui_mcp/releases/tag/v2.2.0

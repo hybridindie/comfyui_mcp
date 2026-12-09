@@ -51,7 +51,9 @@ not "done."
     authored with an AI assistant (use the active model's identifier).
 28. **CHANGELOG-driven releases.** Cutting a release requires three coordinated
     edits:
-    1. Bump `pyproject.toml` `[project].version`
+    1. Bump `pyproject.toml` `[project].version` **and `server.json`'s
+      `version` and package version**; the git tag must match both. Keep the
+      README's `mcp-name:` token byte-identical to `server.json`'s `name`.
     2. Promote `CHANGELOG.md`'s `[Unreleased]` section to
        `[X.Y.Z] — YYYY-MM-DD` with a summary paragraph and `### Added` /
        `### Changed` / `### Fixed` / `### Removed` sub-sections
@@ -61,7 +63,9 @@ not "done."
 29. **Tag → PyPI → GitHub Release.** The PyPI workflow auto-publishes on
     `git push origin vX.Y.Z`, but the GitHub Release is NOT auto-created — run
     `gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` manually after
-    the PyPI publish succeeds (we hit this gotcha for 2.0.0 and 2.1.0).
+    the PyPI publish succeeds (we hit this gotcha for 2.0.0 and 2.1.0). The
+    same tag job publishes the official MCP Registry listing with GitHub OIDC
+    after PyPI; verify the tag's `server.json` version and the listing.
 30. **No force-push to `main`.** Never force-push to `main`. Use
     `--force-with-lease` on feature branches only.
 

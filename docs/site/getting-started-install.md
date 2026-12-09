@@ -3,10 +3,15 @@ type: guide
 title: "Install the server"
 description: "Install from PyPI, from source, or run the Docker image."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-09
 ---
 
 # Install the server
+
+> **Using an MCP client with registry discovery?** This server is listed as
+> `io.github.hybridindie/comfyui-mcp-secure` in the
+> [official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.hybridindie/comfyui-mcp-secure).
+> The commands below are the manual install path.
 
 ## Option A: from PyPI
 
