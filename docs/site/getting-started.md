@@ -1,14 +1,17 @@
 ---
 type: index
-title: "Getting started"
+title: "Developer quickstart"
 description: "Install the server, configure it, add it to your MCP client, and hold your first session."
 created: 2026-10-06
-updated: 2026-11-27
+updated: 2026-12-09
 ---
 
-# Getting started
+# Developer quickstart
 
-> **Here to make images, not to run a server?** The [For creators](./for-creators.md) track is the plain-language path.
+> **This is the developer/operator track.** If you only want to make images,
+> start at [For creators](./for-creators.md); it skips the server setup detail.
+> Wondering whether you need this server at all? Read
+> [Why this server](./why-this-server.md) first.
 
 Four steps from nothing to a generated image:
 

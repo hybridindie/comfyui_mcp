@@ -38,9 +38,10 @@ const DETAILS =
   'tool call is rate-limited and audit-logged, file operations pass through a ' +
   'path sanitizer, and every workflow submission goes through the inspector ' +
   '(audit mode logs warnings; enforce mode blocks nodes outside a non-empty ' +
-  'allowlist and elicits the user). Start with what-why (the reasoning), ' +
-  'concepts (the vocabulary), ' +
-  'and getting-started for setup. Every page below also serves a clean markdown ' +
+  'allowlist and elicits the user). Start with why-this-server (the official ' +
+  'server comparison), what-why (the reasoning), concepts (the vocabulary), ' +
+  'and for-creators or for-developers for setup. Every page below also serves ' +
+  'a clean markdown ' +
   'variant at its URL with `.md` appended (e.g. `security-model.html.md`), plus ' +
   '`llms-full.txt` for the whole site in one fetch.'
 
@@ -48,23 +49,39 @@ const DETAILS =
 // marks the spec's "Optional" section (secondary links agents can skip when a
 // shorter context is needed).
 const SECTIONS = [
-  { name: 'Home', sources: ['index.md', 'what-why.md', 'concepts.md'] },
+  {
+    name: 'Home',
+    sources: [
+      'index.md',
+      'why-this-server.md',
+      'what-why.md',
+      'concepts.md',
+      'comparison.md',
+    ],
+  },
   {
     name: 'For creators',
     sources: [
       'for-creators.md',
       'getting-started-with-an-agent.md',
+      'getting-started-first-session.md',
+      'guides-generate.md',
+      'guides-edit.md',
+      'guides-batch.md',
+      'guides-media.md',
+      'guides-custom-workflows.md',
+      'guides-manage-models.md',
       'reference-skills.md',
     ],
   },
   {
-    name: 'Getting started',
+    name: 'For developers',
     sources: [
+      'for-developers.md',
       'getting-started.md',
       'getting-started-install.md',
       'getting-started-configure.md',
       'getting-started-clients.md',
-      'getting-started-first-session.md',
     ],
   },
   {
@@ -102,15 +119,10 @@ const SECTIONS = [
     ],
   },
   {
-    name: 'Guides',
+    name: 'Operate',
     sources: [
       'guides.md',
-      'guides-generate.md',
-      'guides-edit.md',
-      'guides-batch.md',
-      'guides-media.md',
-      'guides-custom-workflows.md',
-      'guides-manage-models.md',
+      'guides-which-tool.md',
       'guides-production.md',
       'guides-docker.md',
     ],

@@ -16,6 +16,9 @@ assistant can list your models, generate and edit images, run a batch, and
 fetch the results — while the server inspects every workflow, sanitizes file
 paths, and keeps an audit trail.
 
+> **Running the server for a team or exposing it remotely?** That is the
+> [developer track](./for-developers.md). You do not need it to make images.
+
 ## What you need
 
 - A running **ComfyUI** — local (`127.0.0.1:8188`) or a URL you can reach.

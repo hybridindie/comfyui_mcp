@@ -11,6 +11,11 @@ updated: 2026-12-04
 Authoritative tables for the surface. The source of truth is the code +
 `README.md` in the repo — these pages are the readable map.
 
+> **Audience: developers.** If you are here to make images, the
+> [creator track](./for-creators.md) covers the same tools without the
+> schemas. The [developer track](./for-developers.md) explains where these
+> pages fit.
+
 - [Tools](reference-tools.md) — all 63, grouped by module
 - [Resources & prompts](reference-resources-prompts.md) — the `comfyui://` URIs and the 4 recipes
 - [Configuration](reference-config.md) — every config field with defaults
