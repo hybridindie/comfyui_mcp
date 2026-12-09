@@ -78,11 +78,13 @@ def _redact(text: str, secrets: Iterable[str]) -> str:
     return text
 
 
-class TargetRequestError(RuntimeError):
+class TargetRequestError(httpx.RequestError):
     """A transport failure against a named target, with secrets redacted.
 
-    The original ``httpx`` exception is preserved as ``__cause__`` so callers
-    that need the underlying error can still inspect it.
+    Subclasses ``httpx.RequestError`` so the best-effort enrichment paths that
+    suppress ``httpx.HTTPError`` still degrade instead of failing when a target
+    is unreachable. The original ``httpx`` exception is preserved as
+    ``__cause__`` so callers that need the underlying error can inspect it.
     """
 
     def __init__(self, target_name: str, message: str) -> None:

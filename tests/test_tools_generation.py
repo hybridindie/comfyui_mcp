@@ -909,6 +909,32 @@ class TestSummarizeWorkflow:
         with pytest.raises(ValueError, match='output_format must be either "text" or "mermaid"'):
             await tools["comfyui_summarize_workflow"](workflow="{}", output_format="yaml")
 
+    @respx.mock
+    async def test_summarize_survives_unreachable_named_target(self, tmp_path):
+        client = ComfyUIClient(base_url="http://test:8188", max_retries=1, target_name="default")
+        audit = AuditLogger(audit_file=tmp_path / "audit.log")
+        limiter = RateLimiter(max_per_minute=60)
+        inspector = WorkflowInspector(mode="audit", dangerous_nodes=[], allowed_nodes=[])
+        sanitizer = PathSanitizer(allowed_extensions=[".png", ".safetensors"])
+        respx.get("http://test:8188/object_info").mock(
+            side_effect=httpx.ConnectError("connection refused")
+        )
+        mcp_server = FastMCP("test")
+        tools = register_generation_tools(
+            mcp_server,
+            client,
+            audit,
+            limiter,
+            inspector,
+            read_limiter=RateLimiter(max_per_minute=60),
+            sanitizer=sanitizer,
+        )
+
+        workflow = {"1": {"class_type": "KSampler", "inputs": {"cfg": 7.0}}}
+        result = await tools["comfyui_summarize_workflow"](workflow=json.dumps(workflow))
+
+        assert "1 node" in result
+
 
 class TestGenerateImageWait:
     @respx.mock
