@@ -3,7 +3,7 @@ type: index
 title: "Changelog"
 description: "Release history for comfyui-mcp-secure."
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-12-09
 ---
 
 # Changelog
@@ -13,6 +13,33 @@ Full release notes live on
 the complete technical changelog is
 [`CHANGELOG.md`](https://github.com/hybridindie/comfyui_mcp/blob/main/CHANGELOG.md)
 in the repo. This page summarizes recent ones.
+
+## 2.4.0 — 2026-12-09
+
+Policy and reach. Enforce mode is now an operator policy layer, and the server
+can front several ComfyUI instances.
+
+- **Governed execution (#271–#275)** — named `security.profiles` decide allow /
+  deny / require-approval before `/prompt`; a bounded human approval gate fails
+  closed; the audit log is hash-chained and verifiable with
+  `scripts/verify_audit.py`.
+- **Named targets + HTTP auth (#277–#280, #293–#297)** — per-target URL,
+  credentials, and policy profile; session-stable selection; bearer auth for
+  the Streamable HTTP transport.
+- **Workflow authoring (#283–#285, #298–#301, #305)** — canonical slot
+  addresses, structural diff, allowlisted repair, and UI-export conversion for
+  `run_workflow` and `validate_workflow`.
+- **Media (#228, #264)** — `comfyui_get_output` for video/audio by URL, path,
+  or inline (8 MiB cap); `comfyui_upload_media` with a separate media
+  allowlist.
+- **Batch and resources (#229, #231)** — bounded prompt/seed batches and
+  `comfyui://outputs` / `comfyui://jobs`.
+- **Doctor (#226, #259)** — `comfyui-mcp-doctor` checks config, audit, auth,
+  ComfyUI, `/features`, and the optional plugins.
+- **Docs (#255, #313)** — creator and developer tracks, the Why this server
+  comparison, and a skills reference.
+- **Reliability (#307, #309)** — upload failures arrive as `ToolError`, and
+  best-effort enrichment degrades when the default target is unreachable.
 
 ## 2.3.0 — 2026-10-06
 
